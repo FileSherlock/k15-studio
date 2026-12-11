@@ -1,0 +1,160 @@
+# k15-studio
+
+The easy way to use [k15](https://github.com/FileSherlock/k15): a folder of static files
+becomes a bootable HTTPS server, with no tools to install.
+
+## Use it
+
+```bash
+go build -o k15-studio .
+./k15-studio
+```
+
+Your browser opens a page served only on `127.0.0.1`. In it you choose what the site is for,
+pick its folder, give it a name, and press one button:
+
+| for | what it can do | what it does, in Go |
+|---|---|---|
+| an x86-64 server | publish to the server in one step (Let's Encrypt, the disk written from the host's rescue system, the server started), or make a disk image | k15's `./k15 publish`, `./k15 pack` |
+| an ARM64 server | start it on the server from its Debian (kexec), or make a disk image that UEFI starts | k15-arm's `make PLAT=hz`, `tools/hz.sh`, `tools/efidisk.py` |
+| a Raspberry Pi 4 | make an SD card image for Raspberry Pi Imager ("Use custom") | k15-arm's `make PLAT=rpi4`, and the card itself |
+
+What it does is shown as it runs. A finished image is saved where you say, readable by you
+only. For publishing, the page knows how Hetzner Cloud and Linode start their rescue
+systems (`docs/server.md` in k15), and takes your own commands for other hosts.
+
+Options: `-k15 DIR` and `-k15-arm DIR` (otherwise found beside the program, beside or in
+the working folder, or in `~/code`; also set under Setup), `-data DIR`, `-no-browser`.
+
+### What this machine needs
+Linux, and the k15 and k15-arm checkouts: their sources are what is assembled. The work of
+their tools is done here, in Go (`internal/k15`). That covers the Makefiles, the Python of
+`tools/` (`gen.py` with `ec.py`, `pack.py`, `mkdisk.py`, `made.py`, `jcc.py`, `inc.py`,
+`ecgen.py`, `efidisk.py`), `./k15 pack` and `./k15 publish`, and `tools/hz.sh deploy` and
+`wait`. So no Python, `make`, `openssl` or `curl` is needed. What it still runs:
+
+- `nasm` for x86-64 (k15 is checked with NASM 3.01);
+- the AArch64 binutils, `as`, `ld` and `objcopy`, for ARM64 and the Pi (k15-arm's own
+  `toolchain/`, or `binutils-aarch64-linux-gnu`);
+- `ssh` to reach a server, which is the system's own;
+- `git`, if there, for the commit `made` records.
+
+Setup in the page says what is missing and how to get it.
+
+### The same bytes as k15's tools
+The port makes what k15's tools make, byte for byte:
+
+- `os.bin`, `disk.img`, `kernel8.img` and the hz `disk.img`;
+- every file of the site and the certificate (`site.bin`, `site.json`, `page80.bin`, the
+  `.inc` files, `ca.pem`), and the private CA's certificates a build makes when there is
+  none (given the same key and serial number, which are random).
+
+The tests build with `make` and with the port, from the same site and certificate, and
+compare. Gzip is a port of zlib 1.3.1's deflate at level 9, which is what Python's gzip
+uses. Brotli is [andybalholm/brotli](https://github.com/andybalholm/brotli) v1.3.0, which
+at quality 11 and window 22 writes what brotli 1.2.0 does.
+
+It follows k15 at commit `ea0aad1` and k15-arm at `fd73b71`: the SHA-256 of each tool file
+it does in Go is written into it (`internal/k15/versions.go`). With a checkout whose tools
+differ, it makes nothing, so it never makes an image k15 itself would not make. Setup
+says so, and which commit to check out; a new k15 needs a k15-studio made for it.
+
+What differs:
+
+- `made` says on its "packed with:" line that k15-studio packed the site. The hashes in it
+  are the same.
+- Publish checks certificates with Go's TLS and x509 in place of openssl. A certificate
+  must be for server use, and a name must be in its subjectAltName (no fallback to the
+  common name). Both are stricter, never looser.
+- `hz.sh deploy` sends the image with `ssh … 'cat > /root/k15.img'` in place of `scp`. It
+  lands readable by root only, and an IPv6 address works as the host.
+
+**Found on the way, in k15:** `tools/pack.py` calls `mimetypes.init([])` so as not to read
+the machine's MIME tables, but Python's `init` reads its `knownfiles` (`/etc/mime.types`
+and others) all the same whenever it is given a list. So a file's Content-Type, and with it
+`site.bin`, can differ from machine to machine. On this machine, for example, a `.deb` is
+`application/vnd.debian.binary-package`; with Python's own table alone it is
+`application/x-debian-package`. The port does the same as `pack.py`, so the bytes agree; a
+fix belongs in k15 (a `mimetypes.MimeTypes()` of the defaults alone, say), and then here.
+
+### Where things are kept
+`~/.local/share/k15-studio`, readable by you only: `builds/` (an image and what made it, one
+folder per system and name), `certs/` (the private certificates made here, used again for
+the same names, so a CA you have trusted stays good), `firmware/` (the Pi's),
+`settings.json` and `form.json` (what the form said last). A site is packed anew for
+every build. A publish keeps nothing here: its key and certificate live at the end of the
+server's disk, and while it runs they are in a folder in `/dev/shm` that is removed after.
+
+### The Raspberry Pi 4
+The SD card image is an MBR with one FAT32 partition: `config.txt` (`arm_64bit=1`,
+`kernel=kernel8.img`, `enable_uart=1`), the firmware (`start4.elf`, `fixup4.dat`,
+`bcm2711-rpi-4-b.dtb`) and `kernel8.img`. The firmware is downloaded from
+[raspberrypi/firmware](https://github.com/raspberrypi/firmware) at release 1.20260915
+(commit `6f0881cb`), and each file must have the size and git hash that release lists, or
+it is not used; or it comes from a folder you choose. The same files make the same image,
+byte for byte. k15 has not yet run on a real Pi 4.
+
+### How the page is protected
+It can reach private keys, so: it is served on `127.0.0.1` only, to requests that name that
+address (not a name a DNS rebinding points there). The link the program opens (and
+prints) holds a token that works once: the page trades it for a session, and every call
+must carry that session in a header. Calls that change something are JSON, from the page's
+own origin. The page loads nothing from elsewhere (CSP). The program starts commands with
+their arguments as a list, not through a shell, and checks every name, address and number
+first. (A rescue command you type for another host is a shell command, and is run as one, as k15
+does. What goes to a server over ssh is k15's own commands, with only checked names in them.)
+
+### Tests
+`go test ./...`:
+
+- what the form refuses, and the job each choice makes;
+- the session and its checks;
+- the SD card image, read back through its FAT (and by `fsck.fat` if dosfstools is there);
+- with the checkouts beside this one, and Python with `cryptography` for the comparisons
+  (`K15=` and `K15ARM=` say where they are): the port against k15's tools, piece by piece
+  and whole images against `make`;
+- the studio's jobs on the real checkouts (`TestJobsForReal`). Run with a `PATH` that has
+  no `python3` and no `make`, this shows that neither is used.
+
+`internal/k15/hosttest.sh` is k15's own `tools/hosttest.sh`, with its `k15 publish` done by
+the port (`internal/k15/k15go`). It runs a made-up machine whose disk is a file, booted in
+QEMU, and checks how publish treats it:
+
+```bash
+go build -o /tmp/k15go ./internal/k15/k15go
+K15=../k15 K15GO=/tmp/k15go unshare -Urn bash internal/k15/hosttest.sh
+```
+
+All 28 of its checks pass (about two and a half minutes).
+
+## Plan
+
+- **One download.** A single Go program for each system: Linux, macOS and Windows,
+  on x86-64 and ARM.
+- **Ready-made system.** The k15 system part for each platform (x86-64, Raspberry Pi 4,
+  Raspberry Pi 5) is built in the k15 repo and shipped here. No NASM, Python or OpenSSL
+  on the user's machine.
+- **Everything in Go.** The tool adds the site, certificate and key to the system. It is a
+  port of k15's tools and must give byte-identical images. The Python stays in k15 as the
+  reference.
+- **A local web page.** Starting the tool opens a page in the browser, served only on
+  `127.0.0.1` and protected by a one-time token, because it can reach the private key.
+- **Getting it onto a machine.**
+  - A server: deployed over the system's own `ssh`, as `./k15 publish` does today.
+    `certbot` keeps running on the server.
+  - A Raspberry Pi: the tool saves the image, and you write it to an SD card with
+    Raspberry Pi Imager ("Use custom").
+
+### Where it stands
+Done: the Go program, the local page with its one-time token, getting the image onto a
+machine (x86-64 and ARM64 servers, the Pi 4's SD card), and all of k15's tools in Go,
+byte-identical (no Python, make, openssl or curl). Not yet: the ready-made system, which
+waits for the change in k15 below. Until then the program needs the checkouts, NASM and
+the AArch64 binutils, and runs on Linux only. No Pi 5 (k15-arm has no target for it).
+Let's Encrypt for ARM64 servers and the Pi is not there either: k15-arm has no such step.
+
+## Still to be done in k15
+
+Today every image is assembled with its site and key inside. k15 has to change so that
+the system part is built once and finds the site, certificate and key appended to it at
+start, without lowering its security rules.

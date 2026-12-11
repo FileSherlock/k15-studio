@@ -1,0 +1,618 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/FileSherlock/k15-studio/internal/k15"
+)
+
+//go:embed web
+var webFS embed.FS
+
+type Settings struct {
+	K15     string `json:"k15"`
+	K15Arm  string `json:"k15arm"`
+	SaveDir string `json:"saveDir"`
+}
+
+type Studio struct {
+	data      string
+	host      string // 127.0.0.1:port: no other Host is answered
+	mu        sync.Mutex
+	linkToken string // works once; "" once used
+	session   string
+	settings  Settings
+	jobs      map[string]*Job
+	current   *Job
+	seq       int
+	saved     map[string]bool // files saved by the studio: only their folders are shown
+}
+
+func newStudio(data string) *Studio {
+	return &Studio{data: data, jobs: map[string]*Job{}, saved: map[string]bool{}}
+}
+
+func (st *Studio) settingsPath() string { return filepath.Join(st.data, "settings.json") }
+
+func (st *Studio) loadSettings() {
+	if b, err := os.ReadFile(st.settingsPath()); err == nil {
+		json.Unmarshal(b, &st.settings)
+	}
+}
+
+func (st *Studio) saveSettings() error {
+	b, _ := json.MarshalIndent(st.settings, "", "  ")
+	return os.WriteFile(st.settingsPath(), append(b, '\n'), 0o600)
+}
+
+func (st *Studio) handler() http.Handler {
+	mux := http.NewServeMux()
+	web, _ := fs.Sub(webFS, "web")
+	files := http.FileServer(http.FS(web))
+	mux.Handle("GET /", files)
+	mux.HandleFunc("POST /api/session", st.apiSession)
+	mux.HandleFunc("GET /api/state", st.authed(st.apiState))
+	mux.HandleFunc("POST /api/settings", st.authed(st.apiSettings))
+	mux.HandleFunc("POST /api/form", st.authed(st.apiForm))
+	mux.HandleFunc("GET /api/browse", st.authed(st.apiBrowse))
+	mux.HandleFunc("GET /api/site", st.authed(st.apiSite))
+	mux.HandleFunc("POST /api/run", st.authed(st.apiRun))
+	mux.HandleFunc("GET /api/job", st.authed(st.apiJob))
+	mux.HandleFunc("POST /api/job/stop", st.authed(st.apiStop))
+	mux.HandleFunc("POST /api/save", st.authed(st.apiSave))
+	mux.HandleFunc("POST /api/reveal", st.authed(st.apiReveal))
+	return st.guard(mux)
+}
+
+// guard: only this address, as a browser that typed it says it (not a name that a DNS
+// rebinding made point here), and the page and its scripts from here only
+func (st *Studio) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Cache-Control", "no-store")
+		if r.Host != st.host {
+			http.Error(w, "not here", http.StatusMisdirectedRequest)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if o := r.Header.Get("Origin"); o != "" && o != "http://"+st.host {
+				http.Error(w, "not from here", http.StatusForbidden)
+				return
+			}
+			if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				http.Error(w, "JSON only", http.StatusUnsupportedMediaType)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (st *Studio) authed(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		st.mu.Lock()
+		want := st.session
+		st.mu.Unlock()
+		if !ok || want == "" || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "no session"})
+			return
+		}
+		fn(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func readJSON(r *http.Request, v any) error {
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// apiSession: the link's token, once, for a session
+func (st *Studio) apiSession(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.linkToken == "" || subtle.ConstantTimeCompare([]byte(in.Token), []byte(st.linkToken)) != 1 {
+		fail(w, http.StatusForbidden, "This link does not work (any more): each link works once. Restart k15-studio for a new one.")
+		return
+	}
+	st.linkToken = ""
+	st.session = randHex(32)
+	writeJSON(w, http.StatusOK, map[string]string{"session": st.session})
+}
+
+type Check struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+	Hint   string `json:"hint,omitempty"`
+}
+
+// what each thing to do needs
+var needs = map[string][]string{
+	"x86/build":   {"k15", "k15ver", "nasm"},
+	"x86/publish": {"k15", "k15ver", "nasm", "ssh"},
+	"arm/build":   {"k15", "k15ver", "k15arm", "armver", "aarch64"},
+	"arm/deploy":  {"k15", "k15ver", "k15arm", "armver", "aarch64", "ssh"},
+	"rpi4/build":  {"k15", "k15ver", "k15arm", "armver", "aarch64"},
+}
+
+func (st *Studio) checks() []Check {
+	st.mu.Lock()
+	set := st.settings
+	st.mu.Unlock()
+	var c []Check
+	add := func(id, label string, ok bool, detail, hint string) {
+		c = append(c, Check{ID: id, Label: label, OK: ok, Detail: detail, Hint: hint})
+	}
+	add("k15", "k15 checkout", isK15(set.K15), orDefault(set.K15, "not found"), "git clone https://github.com/FileSherlock/k15, then set its folder here")
+	add("k15arm", "k15-arm checkout", isK15Arm(set.K15Arm), orDefault(set.K15Arm, "not found"), "the k15-arm checkout, for ARM servers and the Raspberry Pi")
+	// what k15-studio does in Go is what these versions of k15's tools do: it makes nothing
+	// with others
+	version := func(id, label, dir, repo, commit string, ok bool) {
+		if !ok {
+			add(id, label, false, "no checkout", "")
+			return
+		}
+		at := orDefault(firstLine(run(2*time.Second, "git", "-C", dir, "rev-parse", "--short", "HEAD")), "?")
+		k15dir, armdir := dir, ""
+		if repo == "k15-arm" {
+			k15dir, armdir = "", dir
+		}
+		if err := k15.CheckTools(k15dir, armdir, k15.ToolFiles(repo)); err != nil {
+			add(id, label, false, "at "+at+": its tools are not the ones k15-studio follows", "git -C "+dir+" checkout "+commit+" (k15-studio does in Go what "+repo+" does at "+commit+")")
+			return
+		}
+		add(id, label, true, "at "+at+": its tools are the ones k15-studio follows ("+commit+")", "")
+	}
+	version("k15ver", "k15's tools", set.K15, "k15", k15.K15Commit, isK15(set.K15))
+	version("armver", "k15-arm's tools", set.K15Arm, "k15-arm", k15.ArmCommit, isK15Arm(set.K15Arm))
+	tool := func(id, cmd, hint string, versionArgs ...string) {
+		p, err := exec.LookPath(cmd)
+		if err != nil {
+			add(id, cmd, false, "not found", hint)
+			return
+		}
+		detail := p
+		if len(versionArgs) > 0 {
+			if v := firstLine(run(2*time.Second, cmd, versionArgs...)); v != "" {
+				detail = v
+			}
+		}
+		add(id, cmd, true, detail, "")
+	}
+	tool("nasm", "nasm", "sudo apt install nasm (k15 is checked with NASM 3.01)", "-v")
+	tool("ssh", "ssh", "sudo apt install openssh-client")
+	// the ARM assembler: k15-arm's own (toolchain/usr), or the system's
+	own := filepath.Join(set.K15Arm, "toolchain", "usr", "bin", "aarch64-linux-gnu-as")
+	if set.K15Arm != "" && isFile(own) {
+		add("aarch64", "AArch64 binutils", true, filepath.Dir(own), "")
+	} else if p, err := exec.LookPath("aarch64-linux-gnu-as"); err == nil {
+		add("aarch64", "AArch64 binutils", true, filepath.Dir(p), "")
+	} else {
+		add("aarch64", "AArch64 binutils", false, "not found", "sudo apt install binutils-aarch64-linux-gnu")
+	}
+	if p, err := exec.LookPath("hcloud"); err == nil {
+		add("hcloud", "hcloud (optional)", true, p, "")
+	} else {
+		add("hcloud", "hcloud (optional)", false, "not found", "for Hetzner Cloud: https://github.com/hetznercloud/cli")
+	}
+	return c
+}
+
+func run(timeout time.Duration, name string, args ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = baseEnv()
+	out, _ := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out))
+}
+
+func firstLine(s string) string {
+	l, _, _ := strings.Cut(s, "\n")
+	return strings.TrimSpace(l)
+}
+
+func (st *Studio) saveDir() string {
+	st.mu.Lock()
+	d := st.settings.SaveDir
+	st.mu.Unlock()
+	if d != "" && isDir(d) {
+		return d
+	}
+	home, _ := os.UserHomeDir()
+	if dl := filepath.Join(home, "Downloads"); isDir(dl) {
+		return dl
+	}
+	return home
+}
+
+func (st *Studio) apiState(w http.ResponseWriter, r *http.Request) {
+	checks := st.checks()
+	ok := map[string]bool{}
+	for _, c := range checks {
+		ok[c.ID] = c.OK
+	}
+	missing := map[string][]string{}
+	for k, list := range needs {
+		missing[k] = []string{}
+		for _, id := range list {
+			if !ok[id] {
+				missing[k] = append(missing[k], id)
+			}
+		}
+	}
+	home, _ := os.UserHomeDir()
+	st.mu.Lock()
+	set := st.settings
+	var job string
+	if st.current != nil {
+		job = st.current.ID
+	}
+	st.mu.Unlock()
+	var form json.RawMessage
+	if b, err := os.ReadFile(filepath.Join(st.data, "form.json")); err == nil && json.Valid(b) {
+		form = b
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings": set, "data": st.data, "form": form, "home": home, "saveDir": st.saveDir(),
+		"checks": checks, "missing": missing, "job": job,
+		"firmware": map[string]any{"ready": st.firmwareReady(), "release": fwRelease, "commit": fwCommit},
+	})
+}
+
+func (st *Studio) apiSettings(w http.ResponseWriter, r *http.Request) {
+	var in Settings
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	errs := formErrors{}
+	k15, arm, save := absPath(strings.TrimSpace(in.K15)), absPath(strings.TrimSpace(in.K15Arm)), absPath(strings.TrimSpace(in.SaveDir))
+	if k15 != "" && !isK15(k15) {
+		errs["k15"] = "No k15 checkout there (it has ./k15, tools/pack.py and src/os.asm)."
+	}
+	if arm != "" && !isK15Arm(arm) {
+		errs["k15arm"] = "No k15-arm checkout there (it has a Makefile, tools/hz.sh and src/os.s)."
+	}
+	if save != "" && !isDir(save) {
+		errs["saveDir"] = "That folder is not there."
+	}
+	if len(errs) > 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errors": errs})
+		return
+	}
+	st.mu.Lock()
+	st.settings = Settings{K15: k15, K15Arm: arm, SaveDir: save}
+	err := st.saveSettings()
+	st.mu.Unlock()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	st.apiState(w, r)
+}
+
+// apiForm keeps what the form last said (no secret is in it), for the next start: the page's
+// own storage is lost with the port, which is new every time
+func (st *Studio) apiForm(w http.ResponseWriter, r *http.Request) {
+	var v map[string]any
+	if err := readJSON(r, &v); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	b, _ := json.Marshal(v)
+	if len(b) > 64<<10 {
+		fail(w, http.StatusRequestEntityTooLarge, "too much")
+		return
+	}
+	if err := os.WriteFile(filepath.Join(st.data, "form.json"), b, 0o600); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// apiBrowse: the folders (and, if asked, files) in a folder, for picking one
+func (st *Studio) apiBrowse(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	p := q.Get("path")
+	if p == "" {
+		p, _ = os.UserHomeDir()
+	}
+	p = absPath(p)
+	for !isDir(p) && filepath.Dir(p) != p {
+		p = filepath.Dir(p)
+	}
+	ents, err := os.ReadDir(p)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	type entry struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+		Dir  bool   `json:"dir"`
+	}
+	var out []entry
+	hidden := q.Get("hidden") == "1"
+	withFiles := q.Get("files") == "1"
+	for _, e := range ents {
+		if !hidden && strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		full := filepath.Join(p, e.Name())
+		dir := e.IsDir()
+		if e.Type()&os.ModeSymlink != 0 {
+			dir = isDir(full)
+		}
+		if dir || withFiles {
+			out = append(out, entry{e.Name(), full, dir})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Dir != out[j].Dir {
+			return out[i].Dir
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	parent := filepath.Dir(p)
+	if parent == p {
+		parent = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": p, "parent": parent, "entries": out})
+}
+
+// apiSite: what a folder would make: how many files, how large, an index.html, a 404.html
+func (st *Studio) apiSite(w http.ResponseWriter, r *http.Request) {
+	p := absPath(r.URL.Query().Get("path"))
+	if !isDir(p) {
+		fail(w, http.StatusBadRequest, "That folder is not there.")
+		return
+	}
+	var files, bytes int64
+	stop := errors.New("enough")
+	err := filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if path != p && strings.HasPrefix(name, ".") && name != ".well-known" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			files++
+			if fi, err := d.Info(); err == nil {
+				bytes += fi.Size()
+			}
+			if files > 200000 {
+				return stop
+			}
+		}
+		return nil
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": p, "files": files, "bytes": bytes, "more": err == stop,
+		"index": isFile(filepath.Join(p, "index.html")), "notFound": isFile(filepath.Join(p, "404.html")),
+		"tooLarge": bytes > 700<<20,
+	})
+}
+
+func (st *Studio) apiRun(w http.ResponseWriter, r *http.Request) {
+	var f Form
+	if err := readJSON(r, &f); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	st.mu.Lock()
+	busy := st.current != nil && st.current.view(1<<30).State == "running"
+	st.mu.Unlock()
+	if busy {
+		fail(w, http.StatusConflict, "Something is running: wait for it, or stop it.")
+		return
+	}
+	j, errs := st.plan(&f)
+	if errs != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errors": errs})
+		return
+	}
+	if f.Check {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "title": j.Title})
+		return
+	}
+	st.mu.Lock()
+	if st.current != nil && st.current.view(1<<30).State == "running" {
+		st.mu.Unlock()
+		fail(w, http.StatusConflict, "Something is running: wait for it, or stop it.")
+		return
+	}
+	st.seq++
+	j.ID = strconv.Itoa(st.seq)
+	j.state = "running"
+	j.started = time.Now()
+	st.jobs[j.ID] = j
+	st.current = j
+	st.mu.Unlock()
+	go j.run()
+	writeJSON(w, http.StatusOK, map[string]string{"job": j.ID})
+}
+
+func (st *Studio) job(id string) *Job {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.jobs[id]
+}
+
+func (st *Studio) apiJob(w http.ResponseWriter, r *http.Request) {
+	j := st.job(r.URL.Query().Get("id"))
+	if j == nil {
+		fail(w, http.StatusNotFound, "no such job")
+		return
+	}
+	since, _ := strconv.Atoi(r.URL.Query().Get("since"))
+	writeJSON(w, http.StatusOK, j.view(since))
+}
+
+func (st *Studio) apiStop(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	j := st.job(in.ID)
+	if j == nil {
+		fail(w, http.StatusNotFound, "no such job")
+		return
+	}
+	j.stop()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// apiSave copies one of a job's files into a folder, for its owner's eyes only, under a
+// name nothing there has yet.
+func (st *Studio) apiSave(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Job    string `json:"job"`
+		Result int    `json:"result"`
+		Dir    string `json:"dir"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	j := st.job(in.Job)
+	if j == nil {
+		fail(w, http.StatusNotFound, "no such job")
+		return
+	}
+	v := j.view(1 << 30)
+	if v.State != "ok" || in.Result < 0 || in.Result >= len(v.Results) || v.Results[in.Result].Kind != "file" {
+		fail(w, http.StatusBadRequest, "no such file")
+		return
+	}
+	j.mu.Lock()
+	res := j.out[in.Result]
+	j.mu.Unlock()
+	dir := absPath(strings.TrimSpace(in.Dir))
+	if dir == "" {
+		dir = st.saveDir()
+	}
+	if !isDir(dir) {
+		fail(w, http.StatusBadRequest, "That folder is not there.")
+		return
+	}
+	dst, err := copyNew(res.path, dir, res.Name)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	st.mu.Lock()
+	st.saved[dst] = true
+	if st.settings.SaveDir != dir {
+		st.settings.SaveDir = dir
+		st.saveSettings()
+	}
+	st.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]string{"path": dst})
+}
+
+func copyNew(src, dir, name string) (string, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	for n := 0; n < 1000; n++ {
+		cand := name
+		if n > 0 {
+			cand = fmt.Sprintf("%s-%d%s", base, n, ext)
+		}
+		dst := filepath.Join(dir, cand)
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			os.Remove(dst)
+			return "", err
+		}
+		if err := out.Close(); err != nil {
+			os.Remove(dst)
+			return "", err
+		}
+		return dst, nil
+	}
+	return "", errors.New("too many files of that name")
+}
+
+// apiReveal shows the folder of a file the studio saved, in the file manager
+func (st *Studio) apiReveal(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Path string `json:"path"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	st.mu.Lock()
+	ok := st.saved[in.Path]
+	st.mu.Unlock()
+	if !ok {
+		fail(w, http.StatusForbidden, "only what was saved here")
+		return
+	}
+	if err := openFolder(filepath.Dir(in.Path)); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}

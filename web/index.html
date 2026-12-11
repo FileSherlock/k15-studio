@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>k15 studio</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">k15</span>
+    <div>
+      <h1>k15 studio</h1>
+      <p class="tag">A folder of static files becomes a machine's whole operating system, serving it over HTTPS.</p>
+    </div>
+  </div>
+  <button type="button" class="ghost" id="setupBtn">Setup <span class="badge" id="setupBadge" hidden>!</span></button>
+</header>
+
+<main>
+  <div class="notice error" id="fatal" hidden></div>
+
+  <!-- the form -->
+  <form id="form" novalidate hidden>
+    <div class="notice error" id="setupError" hidden></div>
+
+    <section class="card">
+      <h2><span class="num">1</span> What is it for?</h2>
+      <div class="choices three" role="radiogroup" aria-label="System">
+        <label class="choice">
+          <input type="radio" name="target" value="x86">
+          <span class="title">x86-64 server</span>
+          <span class="desc">A cloud server or PC: BIOS or UEFI, a virtio network card (Hetzner Cloud, Linode).</span>
+          <span class="needs" data-needs="x86"></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="target" value="arm">
+          <span class="title">ARM64 server</span>
+          <span class="desc">An ARM cloud server such as Hetzner's CAX.</span>
+          <span class="needs" data-needs="arm"></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="target" value="rpi4">
+          <span class="title">Raspberry Pi 4 <span class="pill">untested</span></span>
+          <span class="desc">An SD card image. k15 has not run on a real Pi 4 yet.</span>
+          <span class="needs" data-needs="rpi4"></span>
+        </label>
+      </div>
+      <p class="err" data-err="target"></p>
+    </section>
+
+    <section class="card" data-show-target="x86 arm">
+      <h2><span class="num">2</span> What should happen?</h2>
+      <div class="choices two" role="radiogroup" aria-label="Action" data-show-target="x86">
+        <label class="choice">
+          <input type="radio" name="action" value="publish" data-for="x86">
+          <span class="title">Publish to my server</span>
+          <span class="desc">One step: a certificate from Let's Encrypt, the image written over the server's disk, the server started. Nothing is kept here.</span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="action" value="build" data-for="x86">
+          <span class="title">Make a disk image</span>
+          <span class="desc">To write onto a disk yourself, or start in a virtual machine. With a private certificate, or your own.</span>
+        </label>
+      </div>
+      <div class="choices two" role="radiogroup" aria-label="Action" data-show-target="arm">
+        <label class="choice">
+          <input type="radio" name="action" value="deploy" data-for="arm">
+          <span class="title">Start it on my ARM server</span>
+          <span class="desc">The server keeps its Debian: k15 is started from it (kexec), until the server is reset.</span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="action" value="build" data-for="arm">
+          <span class="title">Make a disk image</span>
+          <span class="desc">A disk that UEFI firmware starts k15 from, to write over the server's disk yourself.</span>
+        </label>
+      </div>
+      <p class="err" data-err="action"></p>
+    </section>
+
+    <section class="card" data-show-target="x86 arm rpi4">
+      <h2><span class="num" data-num></span> Your site</h2>
+      <div class="field">
+        <label for="site">Folder with your site's files</label>
+        <div class="row">
+          <input id="site" name="site" type="text" placeholder="/home/you/my-site" autocomplete="off" spellcheck="false">
+          <button type="button" class="secondary" data-browse="site">Browse…</button>
+        </div>
+        <p class="err" data-err="site"></p>
+        <p class="help" id="siteInfo"></p>
+      </div>
+    </section>
+
+    <section class="card" data-show-target="x86 arm rpi4">
+      <h2><span class="num" data-num></span> Name and address</h2>
+      <div class="field">
+        <label for="name">Domain name or IP address</label>
+        <input id="name" name="name" type="text" placeholder="example.org" autocomplete="off" spellcheck="false">
+        <p class="help" data-show-action="publish">It must already point at the server (a DNS A record): Let's Encrypt checks that.</p>
+        <p class="help" data-show-target="rpi4">What you will type in the browser. For a Pi at home its IP address is simplest: then fix that address below.</p>
+        <p class="help" data-show-target="x86 arm" data-hide-action="publish">The name the certificate is for, and where port 80 sends visitors.</p>
+        <p class="err" data-err="name"></p>
+      </div>
+      <div class="field">
+        <label for="sans">More names <span class="opt">optional</span></label>
+        <input id="sans" name="sans" type="text" placeholder="www.example.org" autocomplete="off" spellcheck="false">
+        <p class="help">Further names for the same site, separated by spaces.</p>
+        <p class="err" data-err="sans"></p>
+      </div>
+      <div class="field">
+        <span class="label">Its IPv4 address</span>
+        <div class="inline-choices">
+          <label><input type="radio" name="fixed" value="0"> Ask the network (DHCP)</label>
+          <label><input type="radio" name="fixed" value="1"> Fixed:</label>
+          <input id="ip" name="ip" type="text" class="short" placeholder="192.168.1.50" autocomplete="off" spellcheck="false">
+        </div>
+        <p class="help">With DHCP the image runs on any machine whose network hands out addresses. A fixed address leaves DHCP out of the image.</p>
+        <p class="err" data-err="ip"></p>
+      </div>
+      <div class="field">
+        <label for="ip6">IPv6 address <span class="opt">optional</span></label>
+        <input id="ip6" name="ip6" type="text" class="short" placeholder="2001:db8::1" autocomplete="off" spellcheck="false">
+        <p class="help">The machine's own, as your host shows it. Without one the site is IPv4 only.</p>
+        <p class="err" data-err="ip6"></p>
+      </div>
+    </section>
+
+    <section class="card" data-show-action="publish deploy">
+      <h2><span class="num" data-num></span> The server</h2>
+      <div class="field">
+        <label for="host">Server's IP address</label>
+        <input id="host" name="host" type="text" class="short" placeholder="203.0.113.7" autocomplete="off" spellcheck="false">
+        <p class="help" data-show-action="deploy">It runs Debian, with your SSH key for root.</p>
+        <p class="err" data-err="host"></p>
+      </div>
+
+      <div data-show-action="publish">
+        <div class="field">
+          <label for="provider">Your host, which says how the server enters its rescue system</label>
+          <select id="provider" name="provider">
+            <option value="hetzner">Hetzner Cloud</option>
+            <option value="linode">Linode (a helper Linux on a second disk)</option>
+            <option value="ready">The server is in its rescue system already</option>
+            <option value="custom">Another host: my own commands</option>
+          </select>
+          <p class="err" data-err="provider"></p>
+        </div>
+        <div class="grid2" data-show-provider="hetzner">
+          <div class="field">
+            <label for="hcloudServer">Server's name in Hetzner Cloud</label>
+            <input id="hcloudServer" name="hcloudServer" type="text" placeholder="my-server" autocomplete="off" spellcheck="false">
+            <p class="err" data-err="hcloudServer"></p>
+          </div>
+          <div class="field">
+            <label for="hcloudKey">Your SSH key's name there</label>
+            <input id="hcloudKey" name="hcloudKey" type="text" placeholder="my-key" autocomplete="off" spellcheck="false">
+            <p class="help">hcloud ssh-key list shows it. The hcloud command has to be set up here.</p>
+            <p class="err" data-err="hcloudKey"></p>
+          </div>
+        </div>
+        <div class="grid3" data-show-provider="linode">
+          <div class="field">
+            <label for="linodeId">Linode ID</label>
+            <input id="linodeId" name="linodeId" type="text" inputmode="numeric" autocomplete="off">
+            <p class="err" data-err="linodeId"></p>
+          </div>
+          <div class="field">
+            <label for="linodeHelper">Helper configuration ID</label>
+            <input id="linodeHelper" name="linodeHelper" type="text" inputmode="numeric" autocomplete="off">
+            <p class="err" data-err="linodeHelper"></p>
+          </div>
+          <div class="field">
+            <label for="linodeK15">k15 configuration ID</label>
+            <input id="linodeK15" name="linodeK15" type="text" inputmode="numeric" autocomplete="off">
+            <p class="err" data-err="linodeK15"></p>
+          </div>
+          <p class="help span3">The one-time setup is in k15's docs/server.md, under Linode.</p>
+        </div>
+        <div data-show-provider="custom">
+          <div class="field">
+            <label for="rescue">Command that starts the server's rescue system <span class="opt">optional</span></label>
+            <input id="rescue" name="rescue" type="text" class="mono" autocomplete="off" spellcheck="false">
+            <p class="err" data-err="rescue"></p>
+          </div>
+          <div class="field">
+            <label for="boot">Command that starts it from its disk <span class="opt">if "reboot" does not</span></label>
+            <input id="boot" name="boot" type="text" class="mono" autocomplete="off" spellcheck="false">
+            <p class="err" data-err="boot"></p>
+          </div>
+          <div class="field">
+            <label for="disk">Its disk <span class="opt">if it has more than one</span></label>
+            <input id="disk" name="disk" type="text" class="short mono" placeholder="/dev/sda" autocomplete="off" spellcheck="false">
+            <p class="err" data-err="disk"></p>
+          </div>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" name="first" id="first"> First time on this server</label>
+          <p class="help">Each publish has the server prove, with the key on its disk, that it is the one serving the site. The first time it has nothing to prove that with: then only the network vouches for it, as with any first SSH connection.</p>
+        </div>
+        <div class="field">
+          <label for="email">E-mail for Let's Encrypt <span class="opt">optional</span></label>
+          <input id="email" name="email" type="email" class="short" autocomplete="off" spellcheck="false">
+          <p class="err" data-err="email"></p>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" name="staging" id="staging"> A test certificate (Let's Encrypt's staging server)</label>
+        </div>
+        <p class="help">Publishing asks Let's Encrypt for a certificate, which accepts their <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Subscriber Agreement</a>. The server is without a site for a minute or two.</p>
+      </div>
+
+      <div data-show-action="deploy">
+        <div class="field">
+          <label for="sshKey">SSH key file <span class="opt">optional</span></label>
+          <div class="row">
+            <input id="sshKey" name="sshKey" type="text" placeholder="~/.ssh/hetzner" autocomplete="off" spellcheck="false">
+            <button type="button" class="secondary" data-browse="sshKey" data-files="1">Browse…</button>
+          </div>
+          <p class="help">Without one, ssh uses your usual keys.</p>
+          <p class="err" data-err="sshKey"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" data-hide-action="publish" data-show-target="x86 arm rpi4">
+      <h2><span class="num" data-num></span> Certificate</h2>
+      <div class="choices two" role="radiogroup" aria-label="Certificate">
+        <label class="choice">
+          <input type="radio" name="certMode" value="private">
+          <span class="title">Make a private one</span>
+          <span class="desc">Made here, kept for the next build. Browsers trust it only once they are given its CA file.</span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="certMode" value="own">
+          <span class="title">Use my own</span>
+          <span class="desc">A folder with server.key (ECDSA P-256) and server.pem (the chain).</span>
+        </label>
+      </div>
+      <div class="field" data-show-cert="own">
+        <div class="row">
+          <input id="certDir" name="certDir" type="text" placeholder="/home/you/cert" autocomplete="off" spellcheck="false">
+          <button type="button" class="secondary" data-browse="certDir">Browse…</button>
+        </div>
+        <p class="err" data-err="certDir"></p>
+      </div>
+    </section>
+
+    <section class="card" data-show-target="rpi4">
+      <h2><span class="num" data-num></span> Raspberry Pi firmware</h2>
+      <div class="choices two" role="radiogroup" aria-label="Firmware">
+        <label class="choice">
+          <input type="radio" name="firmware" value="download">
+          <span class="title">Download it <span class="pill ok" id="fwReady" hidden>downloaded</span></span>
+          <span class="desc">start4.elf, fixup4.dat and the Pi 4's device tree from github.com/raspberrypi/firmware, release <span id="fwRelease"></span> (2.3 MB), each checked against that release's hashes.</span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="firmware" value="folder">
+          <span class="title">From a folder</span>
+          <span class="desc">A folder with start4.elf, fixup4.dat and bcm2711-rpi-4-b.dtb.</span>
+        </label>
+      </div>
+      <div class="field" data-show-firmware="folder">
+        <div class="row">
+          <input id="firmwareDir" name="firmwareDir" type="text" autocomplete="off" spellcheck="false">
+          <button type="button" class="secondary" data-browse="firmwareDir">Browse…</button>
+        </div>
+        <p class="err" data-err="firmwareDir"></p>
+      </div>
+    </section>
+
+    <section class="card" data-show-target="x86 arm rpi4">
+      <details>
+        <summary><h2>More settings</h2></summary>
+        <div class="field">
+          <span class="label">Port 80 (plain HTTP)</span>
+          <div class="inline-choices">
+            <label><input type="radio" name="port80" value="redirect"> Sends visitors to https://</label>
+            <label><input type="radio" name="port80" value="page"> Serves the front page</label>
+          </div>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="hsts">HSTS, in seconds <span class="opt">optional</span></label>
+            <input id="hsts" name="hsts" type="text" inputmode="numeric" placeholder="31536000" autocomplete="off">
+            <p class="help">Browsers then use only HTTPS for the site, for that long.</p>
+            <p class="err" data-err="hsts"></p>
+          </div>
+          <div class="field">
+            <label for="cache">Browsers may keep a file for, in seconds</label>
+            <input id="cache" name="cache" type="text" inputmode="numeric" placeholder="600" autocomplete="off">
+            <p class="err" data-err="cache"></p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="headers">More headers on every file <span class="opt">one a line</span></label>
+          <textarea id="headers" name="headers" rows="3" class="mono" placeholder="Content-Security-Policy: default-src 'self'" spellcheck="false"></textarea>
+          <p class="err" data-err="headers"></p>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" name="compress" id="compress"> Also store files compressed (gzip, brotli) where that is shorter</label>
+          <p class="help">Faster pages for a larger image.</p>
+        </div>
+      </details>
+    </section>
+
+    <div class="go" data-show-target="x86 arm rpi4">
+      <p class="err" id="needsMsg"></p>
+      <button type="submit" class="primary" id="goBtn">Go</button>
+    </div>
+  </form>
+
+  <!-- a job -->
+  <section class="card job" id="job" hidden>
+    <div class="job-head">
+      <div>
+        <h2 id="jobTitle"></h2>
+        <p class="help" id="jobTime"></p>
+      </div>
+      <div class="job-buttons">
+        <button type="button" class="danger" id="stopBtn">Stop</button>
+        <button type="button" class="secondary" id="backBtn" hidden>Back to the settings</button>
+      </div>
+    </div>
+    <ol class="steps" id="jobSteps"></ol>
+    <div class="notice" id="jobState" hidden></div>
+    <div id="results"></div>
+    <details id="logBox" open>
+      <summary>What the tools said</summary>
+      <pre class="log" id="log" tabindex="0"></pre>
+    </details>
+  </section>
+</main>
+
+<!-- setup -->
+<dialog id="setup">
+  <form method="dialog" class="dialog-body" id="setupForm">
+    <h2>Setup</h2>
+    <p class="help">k15-studio builds from the sources of the k15 and k15-arm checkouts on this machine. Their tools' work (packing, certificates, disks, publishing) it does itself: besides the checkouts it needs only NASM, the AArch64 binutils and ssh.</p>
+    <div class="field">
+      <label for="setK15">k15 checkout</label>
+      <div class="row">
+        <input id="setK15" type="text" autocomplete="off" spellcheck="false">
+        <button type="button" class="secondary" data-browse="setK15">Browse…</button>
+      </div>
+      <p class="err" data-err="k15"></p>
+    </div>
+    <div class="field">
+      <label for="setArm">k15-arm checkout <span class="opt">for ARM servers and the Pi</span></label>
+      <div class="row">
+        <input id="setArm" type="text" autocomplete="off" spellcheck="false">
+        <button type="button" class="secondary" data-browse="setArm">Browse…</button>
+      </div>
+      <p class="err" data-err="k15arm"></p>
+    </div>
+    <table class="checks">
+      <tbody id="checks"></tbody>
+    </table>
+    <p class="help">Builds, private certificates and the Pi firmware are kept in <code id="dataDir"></code>, readable by you only.</p>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="setupCancel">Close</button>
+      <button type="button" class="primary" id="setupSave">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- picking a folder or a file -->
+<dialog id="browser">
+  <div class="dialog-body">
+    <h2 id="browseTitle">Choose a folder</h2>
+    <div class="row">
+      <button type="button" class="secondary" id="browseUp" title="The folder above">↑</button>
+      <input id="browsePath" type="text" autocomplete="off" spellcheck="false">
+      <button type="button" class="secondary" id="browseGo">Open</button>
+    </div>
+    <label class="check small"><input type="checkbox" id="browseHidden"> Show hidden</label>
+    <ul class="entries" id="browseList"></ul>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="browseCancel">Cancel</button>
+      <button type="button" class="primary" id="browsePick">Choose this folder</button>
+    </div>
+  </div>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

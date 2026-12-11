@@ -1,0 +1,229 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/FileSherlock/k15-studio/internal/k15"
+)
+
+// a studio with checkouts that look like k15's and k15-arm's, and a site
+func testStudio(t *testing.T) (*Studio, string) {
+	t.Helper()
+	root := t.TempDir()
+	touch := func(p string) {
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte("x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k15, arm := filepath.Join(root, "k15"), filepath.Join(root, "k15-arm")
+	for _, p := range []string{"k15", "tools/pack.py", "src/os.asm"} {
+		touch(filepath.Join(k15, p))
+	}
+	for _, p := range []string{"Makefile", "tools/efidisk.py", "tools/hz.sh", "src/os.s"} {
+		touch(filepath.Join(arm, p))
+	}
+	site := filepath.Join(root, "my site")
+	touch(filepath.Join(site, "index.html"))
+	data, err := dataDir(filepath.Join(root, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newStudio(data)
+	st.settings = Settings{K15: k15, K15Arm: arm}
+	return st, site
+}
+
+func TestPlanRefuses(t *testing.T) {
+	st, site := testStudio(t)
+	good := func() Form {
+		return Form{Target: "x86", Action: "build", Site: site, Name: "example.org", CertMode: "private"}
+	}
+	if _, errs := st.plan(ptr(good())); errs != nil {
+		t.Fatalf("a good form: %v", errs)
+	}
+	for field, change := range map[string]func(*Form){
+		"name":    func(f *Form) { f.Name = "exa mple.org" },
+		"sans":    func(f *Form) { f.SANs = []string{"*.example.org"} },
+		"ip":      func(f *Form) { f.Fixed, f.IP = true, "10.0.0.256" },
+		"ip6":     func(f *Form) { f.IP6 = "fe80::1%eth0" },
+		"hsts":    func(f *Form) { f.HSTS = "1y" },
+		"headers": func(f *Form) { f.Headers = []string{"X-A: b;;X-C: d"} },
+		"site":    func(f *Form) { f.Site = "/no/such/folder" },
+		"certDir": func(f *Form) { f.CertMode, f.CertDir = "own", site },
+		"action":  func(f *Form) { f.Action = "deploy" },
+		"host":    func(f *Form) { f.Action, f.Host, f.Provider = "publish", "a;b", "ready" },
+		"hcloudServer": func(f *Form) {
+			f.Action, f.Host, f.Provider, f.HcloudServer, f.HcloudKey = "publish", "203.0.113.7", "hetzner", "x y", "k"
+		},
+		"disk":   func(f *Form) { f.Action, f.Host, f.Provider, f.Disk = "publish", "203.0.113.7", "custom", "sda; rm" },
+		"rescue": func(f *Form) { f.Action, f.Host, f.Provider, f.Rescue = "publish", "203.0.113.7", "custom", "a\nb" },
+		"email":  func(f *Form) { f.Action, f.Host, f.Provider, f.Email = "publish", "203.0.113.7", "ready", "a@b;c" },
+		"host ":  func(f *Form) { f.Target, f.Action, f.Host = "arm", "deploy", "-oProxyCommand=x" },
+	} {
+		f := good()
+		change(&f)
+		if _, errs := st.plan(&f); errs[strings.TrimSpace(field)] == "" {
+			t.Errorf("%s: not refused (%v)", field, errs)
+		}
+	}
+	// no checkout: said so
+	st.settings.K15 = ""
+	if _, errs := st.plan(ptr(good())); errs["setup"] == "" {
+		t.Error("no k15 checkout, and nothing said")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestPlanJobs(t *testing.T) {
+	st, site := testStudio(t)
+	k15dir, arm := st.settings.K15, st.settings.K15Arm
+
+	// x86, an image: every option as the k15 tool has it; the site's path as it is (a blank)
+	j, errs := st.plan(&Form{Target: "x86", Action: "build", Site: site, Name: "example.org",
+		SANs: []string{"www.example.org, example.org"}, Fixed: true, IP: "192.0.2.5", IP6: "2001:db8::5",
+		Port80: "page", HSTS: "31536000", Headers: []string{"X-A: 'b' $c\n\nX-D: e"}, NoCompress: true, CertMode: "private"})
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	b := j.what.(*k15.Build)
+	want := k15.Build{K15: k15dir, Arm: arm, Out: b.Out, Cert: b.Cert, Site: site, Name: "example.org", SANs: []string{"www.example.org"},
+		IP: "192.0.2.5", IP6: "2001:db8::5",
+		Pack: k15.PackOptions{P80: "page", HSTS: "31536000", Cache: "600", Headers: "X-A: 'b' $c;;X-D: e;;", Compress: false}}
+	if !reflect.DeepEqual(*b, want) {
+		t.Errorf("the build:\n got %+v\nwant %+v", *b, want)
+	}
+	if !strings.HasPrefix(b.Out, filepath.Join(st.data, "builds")) || !strings.HasPrefix(b.Cert, filepath.Join(st.data, "certs")) {
+		t.Errorf("where it is made: %s %s", b.Out, b.Cert)
+	}
+	if len(j.Steps) != 6 {
+		t.Errorf("%d steps", len(j.Steps))
+	}
+
+	// x86, publish to Hetzner: nothing kept here
+	j, errs = st.plan(&Form{Target: "x86", Action: "publish", Site: site, Name: "example.org", Host: "203.0.113.7",
+		Provider: "hetzner", HcloudServer: "web1", HcloudKey: "me", First: true, Email: "a@example.org", Staging: true})
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	p := j.what.(*k15.Publish)
+	if p.Host != "203.0.113.7" || p.Name != "example.org" || p.Rescue != "hcloud server enable-rescue --ssh-key me web1 && hcloud server reset web1" ||
+		p.Boot != "" || !p.First || p.Email != "a@example.org" || !p.Staging || p.Out != "" || p.Cert != "" || p.Pack.Cache != "600" || !p.Pack.Compress {
+		t.Errorf("publish: %+v", p)
+	}
+	j, _ = st.plan(&Form{Target: "x86", Action: "publish", Site: site, Name: "example.org", Host: "203.0.113.7",
+		Provider: "linode", LinodeID: "1", LinodeHelper: "2", LinodeK15: "3"})
+	if p := j.what.(*k15.Publish); p.Disk != "/dev/sdb" || p.Rescue != "linode-cli linodes reboot 1 --config_id 2" || p.Boot != "linode-cli linodes reboot 1 --config_id 3" {
+		t.Errorf("publish to Linode: %+v", p)
+	}
+
+	// ARM, an image
+	j, errs = st.plan(&Form{Target: "arm", Action: "build", Site: site, Name: "example.org", SANs: []string{"www.example.org"},
+		HSTS: "60", Headers: []string{"X-A: b", "X-C: d"}, CertMode: "private"})
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if b := j.what.(*k15.Build); b.Arm != arm || b.IP != "" || b.Pack.Headers != "X-A: b;;X-C: d;;" || b.Pack.P80 != "redirect" || !b.Pack.Compress ||
+		!strings.Contains(b.Out, "arm64-") || len(j.Steps) != 4 {
+		t.Errorf("ARM: %+v", b)
+	}
+
+	// ARM, started on a server (an IPv6 address will do: no scp)
+	j, errs = st.plan(&Form{Target: "arm", Action: "deploy", Site: site, Name: "example.org", Host: "2001:db8::9", CertMode: "private"})
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if h := j.what.(*k15.HZ); h.Host != "2001:db8::9" || h.Name != "example.org" || h.Key != "" || len(j.Steps) != 5 {
+		t.Errorf("hz: %+v", h)
+	}
+
+	// the Pi
+	j, errs = st.plan(&Form{Target: "rpi4", Site: site, Name: "2001:db8::7", CertMode: "private", Firmware: "download"})
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if b := j.what.(*k15.Build); !strings.Contains(b.Out, "rpi4-2001_db8__7") || len(j.Steps) != 5 {
+		t.Errorf("the Pi: %+v", b)
+	}
+}
+
+func TestSession(t *testing.T) {
+	st, _ := testStudio(t)
+	st.host = "127.0.0.1:4444"
+	st.linkToken = "abc123"
+	h := st.handler()
+	do := func(method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1:4444"+path, strings.NewReader(body))
+		r.Host = "127.0.0.1:4444"
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range hdr {
+			if k == "Host" {
+				r.Host = v
+			} else {
+				r.Header.Set(k, v)
+			}
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	if w := do("GET", "/", "", nil); w.Code != 200 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Errorf("the page: %d", w.Code)
+	}
+	if w := do("GET", "/", "", map[string]string{"Host": "evil.example:4444"}); w.Code != http.StatusMisdirectedRequest {
+		t.Errorf("another host name: %d", w.Code)
+	}
+	if w := do("GET", "/api/state", "", nil); w.Code != 401 {
+		t.Errorf("no session: %d", w.Code)
+	}
+	if w := do("POST", "/api/session", `{"token":"wrong"}`, nil); w.Code != 403 {
+		t.Errorf("a wrong token: %d", w.Code)
+	}
+	if w := do("POST", "/api/session", `{"token":"abc123"}`, map[string]string{"Origin": "http://evil.example"}); w.Code != 403 {
+		t.Errorf("from another origin: %d", w.Code)
+	}
+	w := do("POST", "/api/session", `{"token":"abc123"}`, nil)
+	var s struct{ Session string }
+	json.Unmarshal(w.Body.Bytes(), &s)
+	if w.Code != 200 || len(s.Session) != 64 {
+		t.Fatalf("the token: %d %s", w.Code, w.Body)
+	}
+	if w := do("POST", "/api/session", `{"token":"abc123"}`, nil); w.Code != 403 {
+		t.Errorf("the token a second time: %d", w.Code)
+	}
+	auth := map[string]string{"Authorization": "Bearer " + s.Session}
+	if w := do("GET", "/api/state", "", auth); w.Code != 200 {
+		t.Errorf("with the session: %d", w.Code)
+	}
+	if w := do("GET", "/api/state", "", map[string]string{"Authorization": "Bearer " + strings.Repeat("0", 64)}); w.Code != 401 {
+		t.Errorf("another session: %d", w.Code)
+	}
+	r := httptest.NewRequest("POST", "http://127.0.0.1:4444/api/run", strings.NewReader("target=x86"))
+	r.Host = "127.0.0.1:4444"
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Authorization", "Bearer "+s.Session)
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, r)
+	if w2.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("a form post: %d", w2.Code)
+	}
+	// a check starts nothing
+	if w := do("POST", "/api/run", `{"target":"x86","action":"build","site":"/","name":"example.org","check":true}`, auth); w.Code != 200 || st.current != nil {
+		t.Errorf("a check: %d %s", w.Code, w.Body)
+	}
+	// only what was saved is shown in a file manager
+	if w := do("POST", "/api/reveal", `{"path":"/etc/passwd"}`, auth); w.Code != 403 {
+		t.Errorf("reveal: %d", w.Code)
+	}
+}
