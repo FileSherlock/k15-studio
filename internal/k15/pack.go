@@ -303,14 +303,7 @@ func (p *packer) contentType(rel string) (string, error) {
 
 // Pack packs site into out, and says what it made (pack.py's last line)
 func Pack(site, out string, opt PackOptions) (string, error) {
-	return pack(site, out, opt, knownFiles)
-}
-
-func pack(site, out string, opt PackOptions, mimeFiles []string) (string, error) {
-	db, err := loadMime(mimeFiles)
-	if err != nil {
-		return "", err
-	}
+	db := loadMime()
 	p := &packer{opt: opt, index: map[respKey]int{}, groups: map[groupKey]int{}, formInfo: map[int]jsonObj{},
 		compressed: map[groupKey]*forms{}, paths: map[string]int{}, mime: db}
 	p.common = [][]byte{[]byte("Server: k15")}

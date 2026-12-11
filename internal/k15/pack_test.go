@@ -176,11 +176,10 @@ func TestBrotliAgainstPython(t *testing.T) {
 }
 
 func TestMimeTypes(t *testing.T) {
-	db, err := loadMime(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := loadMime()
 	for in, want := range map[string]string{
+		// (Python's table, whatever this machine's /etc/mime.types says)
+		"a.deb": "application/x-debian-package", "a.opus": "audio/opus",
 		"a.txt": "text/plain", "x.svg.br": "image/svg+xml", "x.tar.gz": "application/x-tar", "x.tgz": "application/x-tar",
 		"README": "", "ab:cd.txt": "text/plain", "data:image/png,x": "image/png", "data:x,y": "text/plain",
 		"C:x.html": "text/html", "http:x.txt;y": "text/plain", "a.TXT": "text/plain", "f.": "",
@@ -188,10 +187,6 @@ func TestMimeTypes(t *testing.T) {
 		if got, err := db.guessType(in); got != want || err != nil {
 			t.Errorf("guessType(%q) = %q, %v; want %q", in, got, err, want)
 		}
-	}
-	db.readTypes("# comment\napplication/x-k15 k15 kk # not this\rtext/x-cr crr\n\n")
-	if db.types[".k15"] != "application/x-k15" || db.types[".kk"] != "application/x-k15" || db.types[".crr"] != "text/x-cr" || db.types[".not"] != "" {
-		t.Errorf("readTypes: %v %v %v", db.types[".k15"], db.types[".crr"], db.types[".not"])
 	}
 }
 

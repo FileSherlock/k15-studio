@@ -3,78 +3,26 @@ package k15
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // What a file's type is, as tools/pack.py has it: its own table first (pack.go: types), then
-// Python's mimetypes.guess_type after mimetypes.init([]). That is Python's table
-// (mimedata.go) and, read over it, whichever of mimetypes.knownfiles this machine has
-// (/etc/mime.types...): init([]) reads them all the same. So it is done here too, the same
-// way, so that both give a site the same types on the same machine.
-
-// knownFiles: Python's mimetypes.knownfiles, in its order
-var knownFiles = []string{
-	"/etc/mime.types", "/etc/httpd/mime.types", "/etc/httpd/conf/mime.types", "/etc/apache/mime.types",
-	"/etc/apache2/mime.types", "/usr/local/etc/httpd/conf/mime.types", "/usr/local/lib/netscape/mime.types",
-	"/usr/local/etc/httpd/conf/mime.types", "/usr/local/etc/mime.types",
-}
+// a mimetypes.MimeTypes() of its own: Python's table (mimedata.go) and nothing else. No file
+// of this machine's is read (/etc/mime.types...), so a site packs the same everywhere.
 
 type mimeDB struct {
 	types     map[string]string
 	encodings map[string]string
 	suffixes  map[string]string
-	read      []string // the files read over Python's table
 }
 
-// loadMime: Python's table, and over it the known files there are (mimetypes.init([]))
-func loadMime(files []string) (*mimeDB, error) {
-	db := &mimeDB{types: map[string]string{}, encodings: pyEncodings, suffixes: pySuffixes}
-	for k, v := range pyTypes {
-		db.types[k] = v
-	}
-	for _, f := range files {
-		fi, err := os.Stat(f)
-		if err != nil || !fi.Mode().IsRegular() { // (os.path.isfile)
-			continue
-		}
-		data, err := os.ReadFile(f)
-		if err != nil {
-			return nil, err
-		}
-		if !utf8.Valid(data) {
-			return nil, fmt.Errorf("%s is not UTF-8 (Python's mimetypes reads it as UTF-8, and fails)", f)
-		}
-		db.readTypes(string(data))
-		db.read = append(db.read, f)
-	}
-	return db, nil
+// loadMime: Python's table (mimetypes.MimeTypes())
+func loadMime() *mimeDB {
+	return &mimeDB{types: pyTypes, encodings: pyEncodings, suffixes: pySuffixes}
 }
 
-// readTypes: MimeTypes.readfp, which reads lines as Python's text files are (\n, \r\n, \r)
-func (db *mimeDB) readTypes(text string) {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	for _, line := range strings.Split(text, "\n") {
-		words := strings.FieldsFunc(line, pySpace)
-		for i, w := range words {
-			if w[0] == '#' {
-				words = words[:i]
-				break
-			}
-		}
-		if len(words) == 0 {
-			continue
-		}
-		for _, suff := range words[1:] {
-			db.types["."+suff] = words[0]
-		}
-	}
-}
-
-// guessType: mimetypes.guess_type(url)[0], strict (the empty string where Python says None)
+// guessType: MimeTypes.guess_type(url)[0], strict (the empty string where Python says None)
 func (db *mimeDB) guessType(url string) (string, error) {
 	scheme, path, err := pyURLPath(url)
 	if err != nil {

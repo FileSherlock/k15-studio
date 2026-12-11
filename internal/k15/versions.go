@@ -15,7 +15,7 @@ import (
 // version of one of them, what it would make here might not be what k15 makes, and an image
 // that is not what k15 makes is not built: CheckTools says which file, and what to do.
 const (
-	K15Commit = "ea0aad1" // 2026-12-04
+	K15Commit = "7e2a324" // 2026-12-11
 	ArmCommit = "fd73b71" // 2026-12-10
 )
 
@@ -23,7 +23,7 @@ var knownTools = map[string]string{
 	"k15:Makefile":             "2398a1de8630ad85e05b30e4f8e5f9ba6e1796b57b9b4a5ff42dd00b7b69099f",
 	"k15:tools/gen.py":         "1854a19ab0e1a29823f7ec759a0cdd7f38b17cb0b25bdc3528260cb04f88a105",
 	"k15:tools/ec.py":          "cfa3d95e71abad00d43cfda00db82621ac40fff16db24484fd214f06327a1ffa",
-	"k15:tools/pack.py":        "755d14b1be18034c33294aa65f7c856a4c2d7246f6f89428d9128631b632abb9",
+	"k15:tools/pack.py":        "898a187faebc87a323908dfbc6338b481b065b7b80ce23ad44cf756a0e1a70ca",
 	"k15:tools/mkdisk.py":      "7e2eaa7896abf9427b0628d389e5d966d6d216d1842035df180e40672b166cea",
 	"k15:tools/made.py":        "0c6eedb73f9d8e8a3a636891df058c2dac3938faba321f7cd4d21b6e9c0262bb",
 	"k15:tools/jcc.py":         "c1796fa93a2e566a71628ec6739448f6c4a047b0c76b0066c788c7e6afadf489",

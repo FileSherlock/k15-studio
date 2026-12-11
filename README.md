@@ -54,7 +54,7 @@ compare. Gzip is a port of zlib 1.3.1's deflate at level 9, which is what Python
 uses. Brotli is [andybalholm/brotli](https://github.com/andybalholm/brotli) v1.3.0, which
 at quality 11 and window 22 writes what brotli 1.2.0 does.
 
-It follows k15 at commit `ea0aad1` and k15-arm at `fd73b71`: the SHA-256 of each tool file
+It follows k15 at commit `7e2a324` and k15-arm at `fd73b71`: the SHA-256 of each tool file
 it does in Go is written into it (`internal/k15/versions.go`). With a checkout whose tools
 differ, it makes nothing, so it never makes an image k15 itself would not make. Setup
 says so, and which commit to check out; a new k15 needs a k15-studio made for it.
@@ -69,13 +69,14 @@ What differs:
 - `hz.sh deploy` sends the image with `ssh … 'cat > /root/k15.img'` in place of `scp`. It
   lands readable by root only, and an IPv6 address works as the host.
 
-**Found on the way, in k15:** `tools/pack.py` calls `mimetypes.init([])` so as not to read
-the machine's MIME tables, but Python's `init` reads its `knownfiles` (`/etc/mime.types`
-and others) all the same whenever it is given a list. So a file's Content-Type, and with it
-`site.bin`, can differ from machine to machine. On this machine, for example, a `.deb` is
-`application/vnd.debian.binary-package`; with Python's own table alone it is
-`application/x-debian-package`. The port does the same as `pack.py`, so the bytes agree; a
-fix belongs in k15 (a `mimetypes.MimeTypes()` of the defaults alone, say), and then here.
+**Found on the way, and fixed in k15 (`7e2a324`):** `tools/pack.py` called `mimetypes.init([])`
+so as not to read the machine's MIME tables, but Python's `init` reads its `knownfiles`
+(`/etc/mime.types` and others) all the same whenever it is given a list. A file's
+Content-Type, and with it `site.bin`, could differ from machine to machine: a `.deb` was
+`application/vnd.debian.binary-package` here, and `application/x-debian-package` with
+Python's own table. `pack.py` now uses a `mimetypes.MimeTypes()` of its own, which has
+Python's table alone, and so does the port. k15's `tools/repro.sh` checks it, by packing
+a site under another machine's `/etc/mime.types`.
 
 ### Where things are kept
 `~/.local/share/k15-studio`, readable by you only: `builds/` (an image and what made it, one
