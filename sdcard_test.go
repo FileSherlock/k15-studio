@@ -140,7 +140,11 @@ func readBack(t *testing.T, img []byte, files []sdFile) {
 }
 
 func TestSDCard(t *testing.T) {
-	for _, big := range []int{40000, 300 << 20} { // clusters of 512 bytes, and of 4 KiB
+	sizes := []int{40000, 300 << 20} // clusters of 512 bytes
+	if !testing.Short() {
+		sizes = append(sizes, 420<<20) // and of 4 KiB
+	}
+	for _, big := range sizes {
 		files := testFiles(big)
 		path := filepath.Join(t.TempDir(), "sd.img")
 		size, err := writeSDCard(path, files)
@@ -182,5 +186,42 @@ func TestShortNames(t *testing.T) {
 	}
 	if got := tailName("bcm2711-rpi-4-b.dtb", map[string]bool{}); got != "BCM271~1DTB" {
 		t.Errorf("tail name %q", got)
+	}
+}
+
+// Clusters of 4 KiB only where there are about twice the clusters FAT32 needs: never near
+// the line below which a FAT is FAT16
+func TestFATGeometry(t *testing.T) {
+	for content := int64(0); content <= 3<<30; content += 1 << 20 {
+		part, spc, _, clusters := fatGeometry(content)
+		if clusters < 120000 || clusters > 0x0FFFFFF5 {
+			t.Fatalf("%d bytes of files: %d clusters", content, clusters)
+		}
+		if (spc == 8) != (part > 512<<20) {
+			t.Fatalf("%d bytes of files: a partition of %d with %d sectors a cluster", content, part, spc)
+		}
+	}
+}
+
+// A long name's short name is never one a file has as its own (whatever their order), and
+// a file of 4 GiB is refused
+func TestShortNamesReserved(t *testing.T) {
+	files := []sdFile{{"config-long.txt", []byte("a")}, {"CONFIG~1.TXT", []byte("b")}}
+	d, err := rootDir(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shorts []string
+	for _, at := range d.at {
+		shorts = append(shorts, string(d.bytes[at:at+11]))
+	}
+	if shorts[0] == shorts[1] || shorts[1] != "CONFIG~1TXT" {
+		t.Errorf("short names %q", shorts)
+	}
+	if _, err := rootDir([]sdFile{{"a.txt", []byte("a")}, {"A.TXT", []byte("b")}}); err == nil {
+		t.Error("two files of one name")
+	}
+	if _, err := sdImage([]sdFile{{"big.img", make([]byte, 1<<32)}}); err == nil || !strings.Contains(err.Error(), "4 GiB") {
+		t.Errorf("a file of 4 GiB: %v", err)
 	}
 }

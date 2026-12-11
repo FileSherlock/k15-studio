@@ -71,6 +71,29 @@ func (m *sdImg) write(path string) error {
 	return f.Close()
 }
 
+// fatGeometry: the partition for content bytes of files: what they take, a quarter more,
+// and 16 MiB; 64 MiB at least; in whole MiB. Clusters of a sector up to 512 MiB, of 4 KiB
+// above (so that there are always about twice the clusters FAT32 needs at least: what
+// counts clusters a little wrongly near that line takes it for FAT16)
+func fatGeometry(content int64) (partBytes, spc, fatSz, clusters int64) {
+	partBytes = max(64<<20, (content+content/4+16<<20+(1<<20)-1)&^(1<<20-1))
+	spc = 1
+	if partBytes > 512<<20 {
+		spc = 8
+	}
+	total := partBytes / sec
+	fatSz = 1
+	for {
+		clusters = (total - reserved - numFATs*fatSz) / spc
+		need := ((clusters+2)*4 + sec - 1) / sec
+		if need <= fatSz {
+			break
+		}
+		fatSz = need
+	}
+	return partBytes, spc, fatSz, (total - reserved - numFATs*fatSz) / spc
+}
+
 func sdImage(files []sdFile) (*sdImg, error) {
 	h := sha256.New()
 	for _, f := range files {
@@ -79,6 +102,9 @@ func sdImage(files []sdFile) (*sdImg, error) {
 		}
 		if len(f.data) == 0 {
 			return nil, fmt.Errorf("%s is empty", f.name)
+		}
+		if int64(len(f.data)) > 0xFFFFFFFF {
+			return nil, fmt.Errorf("%s is 4 GiB or more: FAT32 holds no such file", f.name)
 		}
 		fmt.Fprintf(h, "%s\x00%d\x00", f.name, len(f.data))
 		h.Write(f.data)
@@ -91,32 +117,16 @@ func sdImage(files []sdFile) (*sdImg, error) {
 		return nil, err
 	}
 
-	// the partition: what the files take, a quarter more, and 16 MiB; 64 MiB at least; in
-	// whole MiB. Clusters of a sector up to 256 MiB, of 4 KiB above.
 	var content int64
 	for _, f := range files {
 		content += int64(len(f.data))
 	}
-	partBytes := max(64<<20, (content+content/4+16<<20+(1<<20)-1)&^(1<<20-1))
-	spc := int64(1)
-	if partBytes > 256<<20 {
-		spc = 8
-	}
-	cb := spc * sec // bytes in a cluster
-	total := partBytes / sec
-	fatSz := int64(1)
-	for {
-		clusters := (total - reserved - numFATs*fatSz) / spc
-		need := ((clusters+2)*4 + sec - 1) / sec
-		if need <= fatSz {
-			break
-		}
-		fatSz = need
-	}
-	clusters := (total - reserved - numFATs*fatSz) / spc
+	partBytes, spc, fatSz, clusters := fatGeometry(content)
 	if clusters < minCluster || clusters > 0x0FFFFFF5 {
 		return nil, fmt.Errorf("%d clusters: no FAT32", clusters)
 	}
+	cb := spc * sec // bytes in a cluster
+	total := partBytes / sec
 
 	// where everything goes: the root directory from cluster 2, then each file
 	clus := func(n int64) int64 { return (n + cb - 1) / cb }
@@ -246,16 +256,27 @@ func rootDir(files []sdFile) (*fatDir, error) {
 	label[11] = 0x08
 	le16(label[24:], fatDate)
 	d.bytes = append(d.bytes, label...)
-	taken := map[string]bool{}
+	// (the names that are short names themselves first: a ~1 name made for a long one must
+	// not take one of theirs)
+	taken, names := map[string]bool{}, map[string]bool{}
+	for _, f := range files {
+		if names[strings.ToUpper(f.name)] {
+			return nil, fmt.Errorf("two files are %s", f.name)
+		}
+		names[strings.ToUpper(f.name)] = true
+		if short, _, fits := shortName(f.name); fits {
+			if taken[short] {
+				return nil, fmt.Errorf("two files are %s", f.name)
+			}
+			taken[short] = true
+		}
+	}
 	for _, f := range files {
 		short, lower, fits := shortName(f.name)
 		if !fits {
 			short = tailName(f.name, taken)
+			taken[short] = true
 		}
-		if taken[short] {
-			return nil, fmt.Errorf("two files are %s", f.name)
-		}
-		taken[short] = true
 		if !fits {
 			d.bytes = append(d.bytes, longEntries(f.name, short)...)
 		}

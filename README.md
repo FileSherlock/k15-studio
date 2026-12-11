@@ -21,7 +21,10 @@ pick its folder, give it a name, and press one button:
 
 What it does is shown as it runs. A finished image is saved where you say, readable by you
 only. For publishing, the page knows how Hetzner Cloud and Linode start their rescue
-systems (`docs/server.md` in k15), and takes your own commands for other hosts.
+systems (`docs/server.md` in k15), and takes your own commands for other hosts. Ctrl-C (or
+Stop) ends a job as it is: what it started is stopped too (SIGTERM, then SIGKILL after
+five seconds), and a publish's key is removed from `/dev/shm`. A second Ctrl-C ends the
+program at once.
 
 Options: `-k15 DIR` and `-k15-arm DIR` (otherwise found beside the program, beside or in
 the working folder, or in `~/code`; also set under Setup), `-data DIR`, `-no-browser`.
@@ -54,10 +57,12 @@ compare. Gzip is a port of zlib 1.3.1's deflate at level 9, which is what Python
 uses. Brotli is [andybalholm/brotli](https://github.com/andybalholm/brotli) v1.3.0, which
 at quality 11 and window 22 writes what brotli 1.2.0 does.
 
-It follows k15 at commit `7e2a324` and k15-arm at `fd73b71`: the SHA-256 of each tool file
-it does in Go is written into it (`internal/k15/versions.go`). With a checkout whose tools
-differ, it makes nothing, so it never makes an image k15 itself would not make. Setup
-says so, and which commit to check out; a new k15 needs a k15-studio made for it.
+It follows k15's tools as they are at commit `7e2a324` and k15-arm's as at `67149af` (both
+on main): the SHA-256 of each tool file it does in Go is written into it
+(`internal/k15/versions.go`). Any commit whose tool files are those will do; the source
+(`src/`) is assembled as your checkout has it. With a checkout whose tools differ, it
+makes nothing, so it never makes an image k15 itself would not make. Setup says so, and
+which commit to check out; a new k15 needs a k15-studio made for it.
 
 What differs:
 
@@ -68,6 +73,10 @@ What differs:
   common name). Both are stricter, never looser.
 - `hz.sh deploy` sends the image with `ssh … 'cat > /root/k15.img'` in place of `scp`. It
   lands readable by root only, and an IPv6 address works as the host.
+- After `hz.sh deploy`, `wait` takes any TCP connection to port 443 as a sign that k15 runs.
+  But kexec comes a second after the deploy returns, and until then the old Debian (or
+  whatever it runs) may answer there. The studio waits two seconds, then until port 443
+  answers TLS with the image's own certificate.
 
 **Found on the way, and fixed in k15 (`7e2a324`):** `tools/pack.py` called `mimetypes.init([])`
 so as not to read the machine's MIME tables, but Python's `init` reads its `knownfiles`
@@ -83,7 +92,8 @@ a site under another machine's `/etc/mime.types`.
 folder per system and name), `certs/` (the private certificates made here, used again for
 the same names, so a CA you have trusted stays good), `firmware/` (the Pi's),
 `settings.json` and `form.json` (what the form said last). A site is packed anew for
-every build. A publish keeps nothing here: its key and certificate live at the end of the
+every build. A certificate folder of your own is read and nothing more: nothing in it is
+made, moved or changed (if its key is readable by others, the log says so). A publish keeps nothing here: its key and certificate live at the end of the
 server's disk, and while it runs they are in a folder in `/dev/shm` that is removed after.
 
 ### The Raspberry Pi 4
@@ -114,16 +124,23 @@ does. What goes to a server over ssh is k15's own commands, with only checked na
 - with the checkouts beside this one, and Python with `cryptography` for the comparisons
   (`K15=` and `K15ARM=` say where they are): the port against k15's tools, piece by piece
   and whole images against `make`;
-- the studio's jobs on the real checkouts (`TestJobsForReal`). Run with a `PATH` that has
-  no `python3` and no `make`, this shows that neither is used.
+- the studio's jobs on the real checkouts (`TestJobsForReal`), one of them with a
+  certificate folder of your own, which must come out untouched. Run with a `PATH` that
+  has no `python3` and no `make`, this shows that neither is used;
+- publish's parts: what counts as the machine's identity, the key and request it makes,
+  and certificates against a CA of the test's own, at a site served here;
+- a stopped job ends what its command left running.
+
+The comparisons with Python are made where Python has zlib 1.3.1 and brotli 1.2.0, which
+is what the port does: with others (zlib-ng, say) Python's bytes differ, and they are
+skipped, saying so.
 
 `internal/k15/hosttest.sh` is k15's own `tools/hosttest.sh`, with its `k15 publish` done by
 the port (`internal/k15/k15go`). It runs a made-up machine whose disk is a file, booted in
 QEMU, and checks how publish treats it:
 
 ```bash
-go build -o /tmp/k15go ./internal/k15/k15go
-K15=../k15 K15GO=/tmp/k15go unshare -Urn bash internal/k15/hosttest.sh
+K15_HOSTTEST=1 go test -run HostTest -timeout 10m ./internal/k15
 ```
 
 All 28 of its checks pass (about two and a half minutes).

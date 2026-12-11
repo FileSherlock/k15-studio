@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -20,11 +21,31 @@ import (
 	"github.com/FileSherlock/k15-studio/internal/k15"
 )
 
-type env struct{}
+// env: Ctrl-C (or SIGTERM) stops the publish, which then removes what it holds; a command
+// that runs then is ended too
+type env struct{ ctx context.Context }
 
-func (env) Log(s string)             { fmt.Println(s) }
-func (env) Context() context.Context { return context.Background() }
-func (env) Exec(cmd *exec.Cmd) error { return cmd.Run() }
+func (e env) Log(s string)             { fmt.Println(s) }
+func (e env) Context() context.Context { return e.ctx }
+func (e env) Exec(cmd *exec.Cmd) error {
+	if err := e.ctx.Err(); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-e.ctx.Done():
+			cmd.Process.Signal(syscall.SIGTERM)
+		case <-done:
+		}
+	}()
+	err := cmd.Wait()
+	close(done)
+	return err
+}
 
 func die(s string) {
 	fmt.Fprintln(os.Stderr, "k15: "+s)
@@ -43,7 +64,7 @@ func main() {
 		src = dir
 	}
 	site, _ := filepath.Abs(a[1])
-	p := &k15.Publish{Host: a[2], SSH: os.Getenv("K15_SSH")}
+	p := &k15.Publish{Host: a[2], SSH: os.Getenv("K15_SSH"), Days: 30}
 	p.K15, p.Site = src, site
 	p.Pack = k15.PackOptions{P80: "redirect", Cache: "600", Compress: true}
 	var headers []string
@@ -103,7 +124,11 @@ func main() {
 		}
 	}
 	p.Pack.Headers = k15.Headers(headers)
-	if err := p.Run(env{}); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := p.Run(env{ctx})
+	stop()
+	k15.RemoveWorkDirs()
+	if err != nil {
 		die(err.Error())
 	}
 }

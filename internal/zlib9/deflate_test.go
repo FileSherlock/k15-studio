@@ -84,11 +84,18 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
-// The same bytes as Python's gzip.compress(data, 9, mtime=0), where Python is here to ask.
+// The same bytes as Python's gzip.compress(data, 9, mtime=0), where Python is here to ask
+// and has zlib 1.3.1 (another zlib, zlib-ng, say, makes other bytes: TestKnown is what holds
+// there)
 func TestAgainstPython(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3 here to compare with")
+	}
+	if v, err := exec.Command(py, "-I", "-c", "import zlib; print(zlib.ZLIB_RUNTIME_VERSION)").Output(); err != nil {
+		t.Fatalf("python3: %v", err)
+	} else if s := string(bytes.TrimSpace(v)); s != "1.3.1" {
+		t.Skipf("Python's zlib is %s, not the 1.3.1 this is a port of", s)
 	}
 	dir := t.TempDir()
 	in := inputs()

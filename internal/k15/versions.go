@@ -10,13 +10,14 @@ import (
 	"strings"
 )
 
-// What this program does in Go is what these files of k15 and k15-arm do, at these
-// commits: the same bytes come out (the tests compare). Where a checkout has another
+// What this program does in Go is what these files of k15 and k15-arm do, as they are at
+// these commits (both on their repositories' main): the same bytes come out (the tests
+// compare). The source (src/) is assembled as the checkout has it, whatever its commit. Where a checkout has another
 // version of one of them, what it would make here might not be what k15 makes, and an image
 // that is not what k15 makes is not built: CheckTools says which file, and what to do.
 const (
 	K15Commit = "7e2a324" // 2026-12-11
-	ArmCommit = "fd73b71" // 2026-12-10
+	ArmCommit = "67149af" // 2026-12-09
 )
 
 var knownTools = map[string]string{
@@ -65,10 +66,19 @@ func CheckTools(k15, arm string, which []string) error {
 		return nil
 	}
 	sort.Strings(changed)
-	return fmt.Errorf("these are not the versions k15-studio does in Go: %s. It follows k15 at commit %s and k15-arm at %s; "+
-		"with other ones, what it made could differ from what k15 makes, so it makes nothing. Use those commits "+
-		"(git checkout %s, in k15), or a k15-studio made for the ones you have",
-		strings.Join(changed, ", "), K15Commit, ArmCommit, K15Commit)
+	var use []string
+	for _, r := range []struct{ repo, dir, commit string }{{"k15", k15, K15Commit}, {"k15-arm", arm, ArmCommit}} {
+		for _, c := range changed {
+			if strings.HasPrefix(c, r.repo+"/") {
+				use = append(use, fmt.Sprintf("git -C %s checkout %s", r.dir, r.commit))
+				break
+			}
+		}
+	}
+	return fmt.Errorf("these are not the versions k15-studio does in Go: %s. It follows k15's tools as at commit %s and "+
+		"k15-arm's as at %s; with others, what it made could differ from what k15 makes, so it makes nothing. "+
+		"Use a commit whose tools are those (%s), or a k15-studio made for the ones you have",
+		strings.Join(changed, ", "), K15Commit, ArmCommit, strings.Join(use, "; "))
 }
 
 // ToolFiles: the files of a checkout ("k15" or "k15-arm") that this program follows

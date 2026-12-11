@@ -2,6 +2,8 @@ package k15
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -35,7 +37,7 @@ func TestIncAgainstPython(t *testing.T) {
 	}
 	site := filepath.Join(dir, "site")
 	write(t, filepath.Join(site, "index.html"), []byte("<p>hi</p>"))
-	if _, err := Pack(site, filepath.Join(dir, "gen"), PackOptions{P80: "page", Cache: "600", Compress: true}); err != nil {
+	if _, err := Pack(context.Background(), site, filepath.Join(dir, "gen"), PackOptions{P80: "page", Cache: "600", Compress: true}); err != nil {
 		t.Fatal(err)
 	}
 	inputs := map[string]string{}
@@ -197,12 +199,11 @@ func TestHZDeploy(t *testing.T) {
 	}
 	h := &HZ{Build: Build{K15: k15, Arm: arm, Out: filepath.Join(dir, "out"), Cert: cert, Site: site, Name: "hz.test", IP: "127.0.0.1",
 		Pack: PackOptions{P80: "redirect", Cache: "600", Compress: true}}, Host: "127.0.0.1", SSH: filepath.Join(dir, "ssh"), Wait: time.Second}
+	h.port = freePort(t)
 	err := h.Run(testEnv{t})
-	if err == nil || !strings.Contains(err.Error(), "127.0.0.1:443 does not answer") {
-		// (nothing listens on 443 here: what is checked is everything before)
-		if err != nil {
-			t.Fatal(err)
-		}
+	if err == nil || !strings.Contains(err.Error(), "does not answer with the image's certificate") {
+		// (nothing listens there: what is checked is everything before)
+		t.Fatal(err)
 	}
 	img, _ := os.ReadFile(filepath.Join(h.Out, "kernel8.img"))
 	got, rerr := os.ReadFile(filepath.Join(root, "k15.img"))
@@ -222,17 +223,67 @@ func TestHZDeploy(t *testing.T) {
 	}
 }
 
-func TestWaitPort(t *testing.T) {
+// freePort: a port nothing listens on (just now)
+func freePort(t testing.TB) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(l.Addr().String())
-	if err := waitPort(testEnv{t}, "127.0.0.1", port, 4*time.Second); err != nil {
+	l.Close()
+	return port
+}
+
+// serveTLS: a TLS server on 127.0.0.1:port with the identity in dir, from after a while on
+func serveTLS(t testing.TB, dir, port string, after time.Duration) {
+	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.pem"), filepath.Join(dir, "server.key"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	l.Close()
-	if err := waitPort(testEnv{t}, "127.0.0.1", port, 3*time.Second); err == nil {
-		t.Fatal("a port nobody listens on answers")
+	go func() {
+		time.Sleep(after)
+		l, err := tls.Listen("tcp", "127.0.0.1:"+port, &tls.Config{Certificates: []tls.Certificate{pair}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		t.Cleanup(func() { l.Close() })
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { c.(*tls.Conn).Handshake(); c.Close() }()
+		}
+	}()
+}
+
+// The deploy is done when the image answers with its own certificate: not when anything
+// answers on the port (the old system, until kexec)
+func TestWaitServes(t *testing.T) {
+	dir := t.TempDir()
+	ours, theirs := filepath.Join(dir, "ours"), filepath.Join(dir, "theirs")
+	for _, d := range []string{ours, theirs} {
+		if err := makeIdentity(d, []string{"hz.test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaf, err := firstCert(filepath.Join(ours, "server.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	serveTLS(t, theirs, port, 0)
+	start := time.Now()
+	if err := waitServes(testEnv{t}, "127.0.0.1", port, "hz.test", leaf, 5*time.Second); err == nil {
+		t.Fatal("another certificate was taken for the image's")
+	}
+	if time.Since(start) < 4*time.Second {
+		t.Errorf("gave up after %v", time.Since(start))
+	}
+	port = freePort(t)
+	serveTLS(t, ours, port, 3*time.Second)
+	if err := waitServes(testEnv{t}, "127.0.0.1", port, "hz.test", leaf, 10*time.Second); err != nil {
+		t.Fatal(err)
 	}
 }

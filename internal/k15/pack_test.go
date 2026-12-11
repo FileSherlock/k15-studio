@@ -2,6 +2,7 @@ package k15
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -23,8 +24,32 @@ func k15Checkout(t testing.TB) string {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3 to run k15's tools with")
 	}
+	// (the same bytes come out where k15's tools compress as this does: with zlib 1.3.1, and
+	// with brotli 1.2.0 from wherever pack.py takes it)
+	v, err := exec.Command("python3", "-I", "-c", pyCompressors).Output()
+	if err != nil {
+		t.Fatalf("python3: %v", err)
+	}
+	if s := strings.TrimSpace(string(v)); s != "zlib 1.3.1, brotli 1.2.0" {
+		t.Skipf("Python here has %s: k15's tools make other bytes with them than with zlib 1.3.1 and brotli 1.2.0", s)
+	}
 	return d
 }
+
+// pyCompressors: the zlib and brotli pack.py compresses with (brotli_encoder's order)
+const pyCompressors = `import zlib, ctypes, ctypes.util
+try:
+    import brotli
+    b = brotli.__version__
+except ImportError:
+    enc = ctypes.util.find_library("brotlienc")
+    if enc:
+        v = ctypes.CDLL(enc).BrotliEncoderVersion()
+        b = "%d.%d.%d" % (v >> 24, (v >> 12) & 0xfff, v & 0xfff)
+    else:
+        b = "none"
+print("zlib %s, brotli %s" % (zlib.ZLIB_RUNTIME_VERSION, b))
+`
 
 func write(t testing.TB, path string, data []byte) {
 	t.Helper()
@@ -150,7 +175,7 @@ func TestPackAgainstPython(t *testing.T) {
 				write(t, filepath.Join(gout, "name"), []byte(c.host))
 			}
 			runPackPy(t, k15, site, py, c.opt)
-			said, err := Pack(site, gout, c.opt)
+			said, err := Pack(context.Background(), site, gout, c.opt)
 			if err != nil {
 				t.Fatal(err)
 			}

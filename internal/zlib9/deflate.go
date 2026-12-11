@@ -9,6 +9,7 @@
 package zlib9
 
 import (
+	"context"
 	"encoding/binary"
 	"hash/crc32"
 )
@@ -64,27 +65,56 @@ type state struct {
 	out    []byte
 	bitBuf uint64
 	bitCnt uint
+
+	stop func() bool // asked at every block: whether to give up
 }
+
+// stopped: what flushBlock panics with when stop says so (Deflate recovers it)
+type stopped struct{}
 
 // Deflate: a raw deflate stream of data (zlib's deflateInit2(9, Z_DEFLATED, -15, 8,
 // Z_DEFAULT_STRATEGY), then deflate(Z_FINISH) with all of data).
 func Deflate(data []byte) []byte {
-	s := &state{in: data}
+	out, _ := deflate(data, nil)
+	return out
+}
+
+// deflate: Deflate, given up (nil, false) where stop says so (it is asked at every block)
+func deflate(data []byte, stop func() bool) (out []byte, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, is := r.(stopped); !is {
+				panic(r)
+			}
+			out, ok = nil, false
+		}
+	}()
+	s := &state{in: data, stop: stop}
 	s.matchLength, s.prevLength = minMatch-1, minMatch-1
 	s.syms = make([]sym, 0, symEnd)
 	s.out = make([]byte, 0, len(data)/2+64)
 	s.trInit()
 	s.deflateSlow()
-	return s.out
+	return s.out, true
 }
 
 // Gzip: what Python 3.14's gzip.compress(data, compresslevel=9, mtime=0) returns: zlib's
 // gzip header with its mtime set to 0 and its OS byte to 255, the stream, CRC-32 and length.
 func Gzip(data []byte) []byte {
+	out, _ := GzipContext(context.Background(), data)
+	return out
+}
+
+// GzipContext: Gzip, given up (with ctx's error) when ctx is done
+func GzipContext(ctx context.Context, data []byte) ([]byte, error) {
+	stream, ok := deflate(data, func() bool { return ctx.Err() != nil })
+	if !ok {
+		return nil, ctx.Err()
+	}
 	out := []byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255} // (2: zlib's "extra flags" at level 9)
-	out = append(out, Deflate(data)...)
+	out = append(out, stream...)
 	out = binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(data))
-	return binary.LittleEndian.AppendUint32(out, uint32(len(data)))
+	return binary.LittleEndian.AppendUint32(out, uint32(len(data))), nil
 }
 
 func (s *state) updateHash(c byte) {
@@ -309,6 +339,9 @@ func (s *state) deflateSlow() {
 
 // flushBlock: FLUSH_BLOCK_ONLY
 func (s *state) flushBlock(last bool) {
+	if s.stop != nil && s.stop() {
+		panic(stopped{})
+	}
 	var buf []byte
 	if s.blockStart >= 0 {
 		buf = s.window[s.blockStart:]

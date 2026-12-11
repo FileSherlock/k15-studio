@@ -16,9 +16,10 @@ let formTimer = null;
 
 // ---- talking to the program ---------------------------------------------------------
 
-async function api(method, path, body) {
+async function api(method, path, body, signal) {
   const r = await fetch(path, {
     method,
+    signal,
     headers: { "Authorization": "Bearer " + session, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
@@ -290,18 +291,29 @@ $("#site").addEventListener("input", () => {
   siteTimer = setTimeout(siteInfo, 400);
 });
 
+let siteAsk = null;   // (the question before: given up when another is asked)
 async function siteInfo() {
   const p = $("#site").value.trim();
   const out = $("#siteInfo");
   out.textContent = "";
+  if (siteAsk) siteAsk.abort();
   if (!p) return;
-  const r = await api("GET", "/api/site?path=" + encodeURIComponent(p));
+  const ask = siteAsk = new AbortController();
+  let r;
+  try {
+    r = await api("GET", "/api/site?path=" + encodeURIComponent(p), undefined, ask.signal);
+  } catch (e) {
+    if (e.name === "AbortError") return;
+    throw e;
+  }
+  if (ask !== siteAsk) return;
   if (!r.ok) { out.textContent = r.data.error || ""; return; }
   const d = r.data;
   const bits = [`${d.files.toLocaleString()}${d.more ? "+" : ""} file${d.files === 1 ? "" : "s"}, ${size(d.bytes)}`];
   bits.push(d.index ? "index.html ✓" : "no index.html: “/” will be not found");
   if (d.notFound) bits.push("404.html ✓");
   if (d.tooLarge) bits.push("too large: an image holds 768 MB at most");
+  if (d.outside) bits.push(`${d.outside.toLocaleString()} ${d.outside === 1 ? "is a link" : "are links"} to outside the folder: what ${d.outside === 1 ? "it points" : "they point"} at is packed too`);
   out.textContent = bits.join(" · ");
 }
 
@@ -475,6 +487,7 @@ $("#stopBtn").addEventListener("click", async () => {
 });
 
 $("#backBtn").addEventListener("click", () => {
+  if (jobId) api("POST", "/api/job/close", { id: jobId }).catch(() => {});
   jobId = null;
   $("#job").hidden = true;
   form.hidden = false;

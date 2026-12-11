@@ -50,6 +50,7 @@ type Job struct {
 	cancelled bool
 	ctx       context.Context
 	cancel    context.CancelFunc
+	done      chan struct{} // closed when run has returned
 	started   time.Time
 	ended     time.Time
 }
@@ -83,9 +84,11 @@ var ourVars = map[string]bool{
 	"ISNTOP": true, "ISNBITS": true, "KEYLIFE": true, "STLIFE": true, "PORT": true, "HPORT": true,
 }
 
-func baseEnv() []string {
+func baseEnv() []string { return withoutOurs(os.Environ()) }
+
+func withoutOurs(environ []string) []string {
 	var env []string
-	for _, kv := range os.Environ() {
+	for _, kv := range environ {
 		k, _, _ := strings.Cut(kv, "=")
 		if !ourVars[k] {
 			env = append(env, kv)
@@ -93,6 +96,8 @@ func baseEnv() []string {
 	}
 	return env
 }
+
+func newJob() *Job { return &Job{done: make(chan struct{})} }
 
 func (j *Job) run() {
 	j.mu.Lock()
@@ -106,6 +111,7 @@ func (j *Job) run() {
 		j.cmd = nil
 		j.cancel()
 		j.mu.Unlock()
+		close(j.done)
 	}()
 	for i, s := range j.Steps {
 		j.mu.Lock()
@@ -177,8 +183,9 @@ func (j *Job) Context() context.Context {
 // job (k15.Env)
 func (j *Job) Exec(cmd *exec.Cmd) error {
 	if cmd.Env == nil {
-		cmd.Env = baseEnv()
+		cmd.Env = os.Environ()
 	}
+	cmd.Env = withoutOurs(cmd.Env)
 	prepare(cmd)
 	j.mu.Lock()
 	if j.cancelled {
@@ -196,11 +203,19 @@ func (j *Job) Exec(cmd *exec.Cmd) error {
 	if j.cmd == cmd {
 		j.cmd = nil
 	}
+	cancelled := j.cancelled
 	j.mu.Unlock()
+	if cancelled {
+		// (it ended, but what it started need not have: it is given the rest of five
+		// seconds, then SIGKILL)
+		endGroup(cmd, 5*time.Second)
+	}
 	return err
 }
 
-// stop: the running command gets SIGTERM, and SIGKILL five seconds later if it is still there
+// stop: the running command and all it started (its process group) get SIGTERM, and
+// SIGKILL five seconds later if they are still there (Exec sees to what outlives the
+// command itself)
 func (j *Job) stop() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -225,6 +240,16 @@ func (j *Job) stop() {
 			signalGroup(cmd, true)
 		}
 	}()
+}
+
+// kill: the running command and all it started get SIGKILL now (and the job is stopped)
+func (j *Job) kill() {
+	j.stop()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.cmd != nil {
+		signalGroup(j.cmd, true)
+	}
 }
 
 type jobView struct {

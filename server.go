@@ -75,6 +75,7 @@ func (st *Studio) handler() http.Handler {
 	mux.HandleFunc("POST /api/run", st.authed(st.apiRun))
 	mux.HandleFunc("GET /api/job", st.authed(st.apiJob))
 	mux.HandleFunc("POST /api/job/stop", st.authed(st.apiStop))
+	mux.HandleFunc("POST /api/job/close", st.authed(st.apiClose))
 	mux.HandleFunc("POST /api/save", st.authed(st.apiSave))
 	mux.HandleFunc("POST /api/reveal", st.authed(st.apiReveal))
 	return st.guard(mux)
@@ -200,7 +201,7 @@ func (st *Studio) checks() []Check {
 			add(id, label, false, "at "+at+": its tools are not the ones k15-studio follows", "git -C "+dir+" checkout "+commit+" (k15-studio does in Go what "+repo+" does at "+commit+")")
 			return
 		}
-		add(id, label, true, "at "+at+": its tools are the ones k15-studio follows ("+commit+")", "")
+		add(id, label, true, "at "+at+": its tools are the ones k15-studio follows (as at "+commit+")", "")
 	}
 	version("k15ver", "k15's tools", set.K15, "k15", k15.K15Commit, isK15(set.K15))
 	version("armver", "k15-arm's tools", set.K15Arm, "k15-arm", k15.ArmCommit, isK15Arm(set.K15Arm))
@@ -404,39 +405,77 @@ func (st *Studio) apiBrowse(w http.ResponseWriter, r *http.Request) {
 // apiSite: what a folder would make: how many files, how large, an index.html, a 404.html
 func (st *Studio) apiSite(w http.ResponseWriter, r *http.Request) {
 	p := absPath(r.URL.Query().Get("path"))
-	if !isDir(p) {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil || !isDir(real) {
 		fail(w, http.StatusBadRequest, "That folder is not there.")
 		return
 	}
-	var files, bytes int64
+	s := siteSummary(r.Context(), real, 10*time.Second)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": p, "files": s.files, "bytes": s.bytes, "more": s.more, "outside": s.outside,
+		"index": isFile(filepath.Join(real, "index.html")), "notFound": isFile(filepath.Join(real, "404.html")),
+		"tooLarge": s.bytes > 700<<20,
+	})
+}
+
+type summary struct {
+	files, bytes, outside int64
+	more                  bool // not all of it was looked at (too many files, too long, or nobody waits)
+}
+
+// siteSummary: what of a folder is packed, as tools/pack.py walks it: hidden files and
+// folders left out but .well-known; a link to a file followed (what it points at is packed,
+// wherever that is: outside counts those that point out of the folder), a link to a folder
+// not. It stops at 200,000 files, after the time given, and when ctx is done.
+func siteSummary(ctx context.Context, root string, limit time.Duration) summary {
+	var s summary
+	end := time.Now().Add(limit)
 	stop := errors.New("enough")
-	err := filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+	n := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if n++; n%256 == 0 && (ctx.Err() != nil || time.Now().After(end)) {
+			return stop
+		}
 		if err != nil {
 			return nil
 		}
 		name := d.Name()
-		if path != p && strings.HasPrefix(name, ".") && name != ".well-known" {
+		if path != root && strings.HasPrefix(name, ".") && name != ".well-known" {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if d.Type().IsRegular() {
-			files++
+		switch t := d.Type(); {
+		case t.IsRegular():
 			if fi, err := d.Info(); err == nil {
-				bytes += fi.Size()
+				s.files++
+				s.bytes += fi.Size()
 			}
-			if files > 200000 {
-				return stop
+		case t&fs.ModeSymlink != 0:
+			fi, err := os.Stat(path)
+			if err != nil || !fi.Mode().IsRegular() {
+				return nil
 			}
+			s.files++
+			s.bytes += fi.Size()
+			if target, err := filepath.EvalSymlinks(path); err != nil || !within(root, target) {
+				s.outside++
+			}
+		}
+		if s.files > 200000 {
+			return stop
 		}
 		return nil
 	})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"path": p, "files": files, "bytes": bytes, "more": err == stop,
-		"index": isFile(filepath.Join(p, "index.html")), "notFound": isFile(filepath.Join(p, "404.html")),
-		"tooLarge": bytes > 700<<20,
-	})
+	s.more = err == stop
+	return s
+}
+
+// within: whether path is root or lies in it
+func within(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (st *Studio) apiRun(w http.ResponseWriter, r *http.Request) {
@@ -508,6 +547,35 @@ func (st *Studio) apiStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j.stop()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// apiClose: the page is done with a job that has ended (Back to the settings): it is not
+// shown again when the page is loaded anew. (Its files stay where they were made.)
+func (st *Studio) apiClose(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	st.mu.Lock()
+	j := st.current
+	st.mu.Unlock()
+	if j == nil || j.ID != in.ID {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if j.view(1<<30).State == "running" {
+		fail(w, http.StatusConflict, "It is still running: stop it first.")
+		return
+	}
+	st.mu.Lock()
+	if st.current == j {
+		st.current = nil
+	}
+	st.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

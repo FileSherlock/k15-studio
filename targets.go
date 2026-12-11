@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/FileSherlock/k15-studio/internal/k15"
 )
@@ -63,9 +62,9 @@ type formErrors map[string]string
 var (
 	dnsLabel   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 	digits     = regexp.MustCompile(`^[0-9]{1,10}$`)
-	token      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
+	token      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`) // (not an option: no "-" first)
 	diskDev    = regexp.MustCompile(`^/dev/[A-Za-z0-9/_-]{1,64}$`)
-	email      = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$`)
+	email      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9][A-Za-z0-9.-]*$`)
 	headerLine = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\\x00-\\x1f\\x7f]*$")
 )
 
@@ -249,7 +248,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 
 	// where it goes
 	host := strings.TrimSpace(f.Host)
-	pub := &k15.Publish{Host: host}
+	pub := &k15.Publish{Host: host, Days: 30}
 	sshKey := ""
 	switch {
 	case f.Target == "x86" && f.Action == "publish":
@@ -264,7 +263,8 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			if !token.MatchString(f.HcloudKey) {
 				errs["hcloudKey"] = "The name of your SSH key in Hetzner Cloud (hcloud ssh-key list)."
 			}
-			pub.Rescue = fmt.Sprintf("hcloud server enable-rescue --ssh-key %s %s && hcloud server reset %s",
+			// (names that cannot pass for options: no "-" first; and "--" before the server's)
+			pub.Rescue = fmt.Sprintf("hcloud server enable-rescue --ssh-key=%s -- %s && hcloud server reset -- %s",
 				f.HcloudKey, f.HcloudServer, f.HcloudServer)
 		case "linode":
 			for k, v := range map[string]string{"linodeId": f.LinodeID, "linodeHelper": f.LinodeHelper, "linodeK15": f.LinodeK15} {
@@ -335,7 +335,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 
 	// what every image is made of
 	cache = orDefault(cache, "600")
-	b := k15.Build{K15: k15dir, Arm: arm, Cert: cert, Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
+	b := k15.Build{K15: k15dir, Arm: arm, Cert: cert, OwnCert: f.CertMode == "own", Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
 		Pack: k15.PackOptions{P80: p80, HSTS: hsts, Cache: cache, Headers: k15.Headers(headers), Compress: !f.NoCompress}}
 	s := slug(f.Name)
 	where := "on the address it gets by DHCP"
@@ -369,7 +369,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		}
 	}
 
-	j := &Job{}
+	j := newJob()
 	switch {
 	case f.Target == "x86" && f.Action == "build":
 		b := &b
@@ -428,7 +428,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.Warning = "Stopping now can leave the server between Debian and k15: a reset of the server brings Debian back."
 		j.Steps = append(armSteps(&h.Build, "hz", k15.ToolsArmDeploy),
 			Step{Title: "Copy it to the server and start it there with kexec (as hz.sh deploy does)", Func: func(j *Job) error { return h.Send(j) }},
-			Step{Title: "Wait for it to answer on port 443 (as hz.sh wait does)", Func: func(j *Job) error { return k15.Wait443(j, host, 90*time.Second) }})
+			Step{Title: "Wait for it to answer with its certificate", Func: func(j *Job) error { return h.WaitServes(j) }})
 		j.results = func() []Result {
 			r := []Result{{Kind: "link", Label: "Your site", URL: "https://" + urlHost(f.Name) + "/",
 				Text: "k15 runs in place of the server's Debian until the server is reset (hcloud server reset NAME brings Debian back)."}}
@@ -444,7 +444,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			{Title: "Get the Raspberry Pi firmware", Func: func(j *Job) error {
 				var err error
 				if fwDir == "" {
-					fw, err = st.downloadFirmware(j.log)
+					fw, err = st.downloadFirmware(j.Context(), j.log)
 				} else {
 					fw, err = readFirmware(fwDir, j.log)
 				}

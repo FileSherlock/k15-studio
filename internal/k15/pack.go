@@ -2,6 +2,7 @@ package k15
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -66,11 +67,25 @@ var packed = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": 
 // Brotli: brotli.compress(data, quality=11) (window 2^22, generic mode), as the C library
 // 1.2.0 makes it (internal/zlib9's tests say so of gzip, pack_test.go of this)
 func Brotli(data []byte) []byte {
+	out, _ := brotliContext(context.Background(), data)
+	return out
+}
+
+// brotliContext: Brotli, given up when ctx is done (fed a MiB at a time, which makes the
+// same bytes)
+func brotliContext(ctx context.Context, data []byte) ([]byte, error) {
 	var b bytes.Buffer
 	w := brotli.NewWriterOptions(&b, brotli.WriterOptions{Quality: 11, LGWin: 22})
-	w.Write(data)
+	for len(data) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n := min(len(data), 1<<20)
+		w.Write(data[:n])
+		data = data[n:]
+	}
 	w.Close()
-	return b.Bytes()
+	return b.Bytes(), ctx.Err()
 }
 
 type response struct {
@@ -157,15 +172,23 @@ func (p *packer) tryForms(rel, ctype string, body []byte) bool {
 	return p.opt.Compress && !packed[pyLower(ext)] && records(p.page("200 OK", ctype, body), body) > 1
 }
 
-// makeForms: gzip, and brotli if gzip is worth it (pack.py's add_file, the part that takes time)
-func (p *packer) makeForms(ctype string, body []byte) *forms {
+// makeForms: gzip, and brotli if gzip is worth it (pack.py's add_file, the part that takes
+// time); nil when ctx is done
+func (p *packer) makeForms(ctx context.Context, ctype string, body []byte) *forms {
 	f := &forms{}
-	gz := zlib9.Gzip(body)
+	gz, err := zlib9.GzipContext(ctx, body)
+	if err != nil {
+		return nil
+	}
 	plain := p.page("200 OK", ctype, body)
 	if 10*len(gz) <= 9*len(body) && records(p.page("200 OK", ctype, gz, []byte("Content-Encoding: gzip"),
 		[]byte("Vary: Accept-Encoding"), []byte("ETag: "+strings.Repeat("x", etagLen))), gz) < records(plain, body) {
 		f.gz = gz
-		if br := Brotli(body); len(br) < len(gz) {
+		br, err := brotliContext(ctx, body)
+		if err != nil {
+			return nil
+		}
+		if len(br) < len(gz) {
 			f.br = br
 		}
 	}
@@ -302,7 +325,8 @@ func (p *packer) contentType(rel string) (string, error) {
 }
 
 // Pack packs site into out, and says what it made (pack.py's last line)
-func Pack(site, out string, opt PackOptions) (string, error) {
+// (ctx: what stops it)
+func Pack(ctx context.Context, site, out string, opt PackOptions) (string, error) {
 	db := loadMime()
 	p := &packer{opt: opt, index: map[respKey]int{}, groups: map[groupKey]int{}, formInfo: map[int]jsonObj{},
 		compressed: map[groupKey]*forms{}, paths: map[string]int{}, mime: db}
@@ -355,6 +379,9 @@ func Pack(site, out string, opt PackOptions) (string, error) {
 	var todo []groupKey
 	seen := map[groupKey]bool{}
 	for i, rel := range rels {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if !utf8.ValidString(rel) {
 			return "", fmt.Errorf("pack: a file's name is not UTF-8 (pack.py cannot quote it): %q", rel)
 		}
@@ -404,7 +431,7 @@ func Pack(site, out string, opt PackOptions) (string, error) {
 		go func() {
 			defer wg.Done()
 			for k := range work {
-				f := p.makeForms(k.ctype, bodies[k])
+				f := p.makeForms(ctx, k.ctype, bodies[k])
 				mu.Lock()
 				p.compressed[k] = f
 				mu.Unlock()
@@ -412,10 +439,16 @@ func Pack(site, out string, opt PackOptions) (string, error) {
 		}()
 	}
 	for _, k := range todo {
+		if ctx.Err() != nil {
+			break
+		}
 		work <- k
 	}
 	close(work)
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	var front, notFound *file
 	for i := range files {

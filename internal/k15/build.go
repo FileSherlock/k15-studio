@@ -2,9 +2,7 @@ package k15
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/binary"
-	"encoding/pem"
 	"fmt"
 	"net/netip"
 	"os"
@@ -87,6 +85,7 @@ type Build struct {
 	K15, Arm string // the checkouts
 	Out      string // where it is made (make's B)
 	Cert     string // the server's identity (CERT): made there if it is not
+	OwnCert  bool   // Cert is a folder of the user's: read, and changed in no way
 	Site     string
 	Name     string
 	SANs     []string
@@ -108,7 +107,7 @@ func (b *Build) Prepare(which []string) error {
 	if err := CheckTools(b.K15, b.Arm, which); err != nil {
 		return err
 	}
-	for _, d := range []string{b.Out, b.Cert} {
+	for _, d := range b.ours() {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
@@ -123,8 +122,27 @@ func (b *Build) Prepare(which []string) error {
 	return nil
 }
 
+// ours: the folders this program made and keeps (not a certificate folder of the user's)
+func (b *Build) ours() []string {
+	if b.OwnCert {
+		return []string{b.Out}
+	}
+	return []string{b.Out, b.Cert}
+}
+
 // Gen: gen.py, into dir
 func (b *Build) Gen(e Env, dir string) error {
+	if b.OwnCert {
+		for _, f := range []string{"server.key", "server.pem"} {
+			if fi, err := os.Stat(filepath.Join(b.Cert, f)); err != nil || !fi.Mode().IsRegular() {
+				return fmt.Errorf("%s has no %s (nothing is made in a folder of yours)", b.Cert, f)
+			}
+		}
+		if fi, err := os.Stat(filepath.Join(b.Cert, "server.key")); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			e.Log(fmt.Sprintf("note: %s is readable by others than you (%v): k15-studio leaves your folder as it is (chmod go= %s, to change that)",
+				filepath.Join(b.Cert, "server.key"), fi.Mode().Perm(), filepath.Join(b.Cert, "server.key")))
+		}
+	}
 	made, err := Gen(dir, GenOptions{Cert: b.Cert, Name: b.Name, SANs: b.SANs})
 	if made {
 		e.Log(fmt.Sprintf("a private CA and a certificate for %s, in %s (the CA's key is nobody's: it signed this one alone)",
@@ -139,7 +157,7 @@ func (b *Build) Gen(e Env, dir string) error {
 
 // PackSite: pack.py, into dir
 func (b *Build) PackSite(e Env, dir string) error {
-	said, err := Pack(b.Site, dir, b.Pack)
+	said, err := Pack(e.Context(), b.Site, dir, b.Pack)
 	if err == nil {
 		e.Log(said)
 	}
@@ -222,7 +240,10 @@ func (b *Build) AssembleX86(e Env) (err error) {
 	for _, j := range jumps {
 		e.Log(j)
 	}
-	if len(jumps) > 0 || err != nil {
+	if err != nil { // (the Makefile goes on too: jcc.py only says)
+		e.Log(err.Error())
+	}
+	if len(jumps) > 0 {
 		e.Log("(these jumps lie on 32-byte boundaries: see HOT in src/os.asm)")
 	}
 	return nil
@@ -245,9 +266,9 @@ func (b *Build) DiskX86(e Env) error {
 // FinishX86: what the k15 tool's pack does after make: pack.conf (for k15 renew), the
 // folders for their owner's eyes only, and what was made
 func (b *Build) FinishX86(e Env) error {
-	p80 := "redirect"
-	if b.Pack.P80 == "page" {
-		p80 = "page"
+	p80 := "page" // (what was packed: anything but redirect is the page, as in pack.py)
+	if b.Pack.P80 == "redirect" {
+		p80 = "redirect"
 	}
 	compress := "1"
 	if !b.Pack.Compress {
@@ -262,7 +283,7 @@ func (b *Build) FinishX86(e Env) error {
 	if err := os.WriteFile(filepath.Join(b.Out, "pack.conf"), []byte(conf.String()), 0o600); err != nil {
 		return err
 	}
-	for _, d := range []string{b.Out, b.Cert} {
+	for _, d := range b.ours() {
 		if err := ownerOnlyTree(d); err != nil {
 			return err
 		}
@@ -278,7 +299,7 @@ func (b *Build) FinishX86(e Env) error {
 		where += " and " + b.IP6
 	}
 	e.Log(fmt.Sprintf("%s/os.bin: %d bytes (%d of system, %d of site), for https://%s/ on %s",
-		b.Out, bi.Size(), bi.Size()-si.Size(), si.Size(), name, where))
+		b.Out, bi.Size(), bi.Size()-si.Size(), si.Size(), urlHost(string(name)), where))
 	if fi, err := os.Stat(filepath.Join(b.Out, "ca.pem")); err == nil && fi.Size() > 0 {
 		e.Log(fmt.Sprintf("its certificate is under a private CA: clients need %s/ca.pem (curl --cacert %s/ca.pem)", b.Out, b.Out))
 	}
@@ -293,7 +314,8 @@ func (b *Build) FinishX86(e Env) error {
 		}
 	}
 	e.Log(fmt.Sprintf("without its key: sha256 %s (the system alone: %s; %s/made says how it was made)", image, system, b.Out))
-	if no := Lacks(filepath.Join(b.Cert, "server.pem"), append([]string{b.Name}, b.SANs...)); len(no) > 0 {
+	// (the name the image is for: gen.py's, which is 127.0.0.1 where none was given)
+	if no := Lacks(filepath.Join(b.Cert, "server.pem"), append([]string{string(name)}, b.SANs...)); len(no) > 0 {
 		e.Log("the certificate in " + b.Cert + " is not for: " + strings.Join(no, " "))
 		if fi, err := os.Stat(filepath.Join(b.Out, "ca.pem")); err == nil && fi.Size() > 0 {
 			e.Log("    (it is the private CA's: take " + b.Cert + " away and pack again for a new one)")
@@ -321,20 +343,8 @@ func (b *Build) X86(e Env) error {
 
 // Lacks: the names a certificate (the first in the file) is not for
 func Lacks(certPEM string, names []string) []string {
-	data, err := os.ReadFile(certPEM)
-	var c *x509.Certificate
-	if err == nil {
-		if blk, _ := pem.Decode(data); blk != nil {
-			c, _ = x509.ParseCertificate(blk.Bytes)
-		}
-	}
-	var no []string
-	for _, n := range names {
-		if c == nil || c.VerifyHostname(n) != nil {
-			no = append(no, n)
-		}
-	}
-	return no
+	c, _ := firstCert(certPEM)
+	return lacks(c, names)
 }
 
 func ownerOnly(paths ...string) error {

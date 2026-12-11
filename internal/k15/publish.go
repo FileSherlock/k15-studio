@@ -2,6 +2,7 @@ package k15
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
@@ -25,6 +26,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,7 +42,7 @@ type Publish struct {
 	Disk    string // --disk
 	First   bool   // --first
 	IfDue   bool   // --if-due
-	Days    int    // --days (30)
+	Days    int    // --days: renew when the certificate ends within so many (the k15 tool says 30)
 	Email   string // --email
 	Staging bool   // --staging
 	SSH     string // the ssh program ("ssh"; the k15 tool's K15_SSH)
@@ -48,7 +50,7 @@ type Publish struct {
 
 var (
 	sshOpts   = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "-o", "ForwardAgent=no"}
-	mailRe    = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$`)
+	mailRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9][A-Za-z0-9.-]*$`)
 	wantRe    = regexp.MustCompile(`^[A-Za-z0-9/._-]*$`)
 	diskRe    = regexp.MustCompile(`^[A-Za-z0-9/._-]+$`)
 	notDiskRe = regexp.MustCompile(`[^A-Za-z0-9/._ -]`)
@@ -135,7 +137,7 @@ func (m *machine) local(command string) error {
 	}
 	cmd := exec.Command(sh, "-c", command)
 	w := &lineWriter{log: m.e.Log}
-	cmd.Stderr = w
+	cmd.Stdout, cmd.Stderr = w, w
 	err := m.e.Exec(cmd)
 	w.Flush()
 	if m.e.Context().Err() != nil {
@@ -410,7 +412,7 @@ func (m *machine) write(out, certDir string) error {
 func (m *machine) certNew(csr, dst string) error {
 	contact := "--register-unsafely-without-email"
 	if m.p.Email != "" {
-		contact = "--email " + m.p.Email
+		contact = "--email=" + m.p.Email
 	}
 	staging := ""
 	if m.p.Staging {
@@ -452,14 +454,14 @@ func (p *Publish) Run(e Env) error {
 	if fi, err := os.Stat(p.Site); err != nil || !fi.IsDir() {
 		return failed("publish: no such folder: '" + p.Site + "'")
 	}
-	if p.Days == 0 {
-		p.Days = 30
+	if p.Days < 0 {
+		return failed(fmt.Sprintf("--days %d?", p.Days))
 	}
 	work, err := tmpDir()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer removeWorkDir(work)
 	m := &machine{e: e, p: p, work: work, known: filepath.Join(work, "known_hosts")}
 	ctx := e.Context()
 	names := append([]string{p.Name}, p.SANs...)
@@ -561,14 +563,43 @@ func (p *Publish) Run(e Env) error {
 }
 
 // tmpDir: where keys are while this runs: in memory, where there is such a place
+// (registered: what ends this program early removes them with RemoveWorkDirs)
 func tmpDir() (string, error) {
-	if fi, err := os.Stat("/dev/shm"); err == nil && fi.IsDir() {
-		if d, err := os.MkdirTemp("/dev/shm", "k15."); err == nil {
-			return d, nil
-		}
+	d, err := "", errors.New("no /dev/shm")
+	if fi, serr := os.Stat("/dev/shm"); serr == nil && fi.IsDir() {
+		d, err = os.MkdirTemp("/dev/shm", "k15.")
 	}
-	return os.MkdirTemp("", "k15.")
+	if err != nil {
+		d, err = os.MkdirTemp("", "k15.")
+	}
+	if err == nil {
+		workDirs.Store(d, true)
+	}
+	return d, err
 }
+
+var workDirs sync.Map
+
+func removeWorkDir(d string) error {
+	err := os.RemoveAll(d)
+	workDirs.Delete(d)
+	return err
+}
+
+// RemoveWorkDirs: the folders a publish that has not ended holds its keys in, gone (for a
+// program that ends before the publish could remove them itself)
+func RemoveWorkDirs() {
+	workDirs.Range(func(k, _ any) bool {
+		removeWorkDir(k.(string))
+		return true
+	})
+}
+
+// (tests: a port and a certificate authority of their own)
+var (
+	httpsPort = "443"
+	rootPool  = x509.SystemCertPool
+)
 
 // liveCert: the certificate the site at host shows for name now, if a certificate
 // authority that we believe stands behind it. (Whether its time is over does not matter
@@ -584,7 +615,7 @@ func liveCert(ctx context.Context, host, name string) (*x509.Certificate, error)
 			return err
 		}}
 	d := tls.Dialer{Config: cfg}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, httpsPort))
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +627,7 @@ func verifyAnyTime(chain []*x509.Certificate, name string) (*x509.Certificate, e
 	if len(chain) == 0 {
 		return nil, errors.New("no certificate")
 	}
-	roots, err := x509.SystemCertPool()
+	roots, err := rootPool()
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +716,7 @@ func trusted(chain string) bool {
 		}
 		certs = append(certs, c)
 	}
-	roots, err := x509.SystemCertPool()
+	roots, err := rootPool()
 	if err != nil || len(certs) == 0 {
 		return false
 	}
@@ -750,15 +781,16 @@ func up(m *machine, host, name string, staging bool, sans []string) bool {
 	if staging {
 		how = "a fetch that does not check the certificate"
 	}
+	roots, _ := rootPool() // (nil: the system's)
 	fetch := func(n string) bool {
 		ctx, cancel := context.WithTimeout(m.e.Context(), 4*time.Second)
 		defer cancel()
 		tr := &http.Transport{
 			DisableKeepAlives: true,
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: staging},
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: staging, RootCAs: roots},
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				var d net.Dialer
-				return d.DialContext(ctx, network, net.JoinHostPort(host, "443"))
+				return d.DialContext(ctx, network, net.JoinHostPort(host, httpsPort))
 			},
 		}
 		defer tr.CloseIdleConnections()
@@ -802,7 +834,8 @@ type HZ struct {
 	Host string        // the server
 	Key  string        // the ssh key ("": ~/.ssh/hetzner, if there is one)
 	SSH  string        // the ssh program ("ssh")
-	Wait time.Duration // how long port 443 may take to answer (90 s)
+	Wait time.Duration // how long the image may take to answer (90 s)
+	port string        // (443; tests say another)
 }
 
 func (h *HZ) ssh(e Env, command string, in io.Reader) error {
@@ -830,7 +863,7 @@ func (h *HZ) ssh(e Env, command string, in io.Reader) error {
 }
 
 // Run: the image built (make PLAT=hz), copied to the server, loaded and started with kexec;
-// then until port 443 answers
+// then until it answers there
 func (h *HZ) Run(e Env) error {
 	if err := h.Build.Prepare(ToolsArmDeploy); err != nil {
 		return err
@@ -841,10 +874,7 @@ func (h *HZ) Run(e Env) error {
 	if err := h.Send(e); err != nil {
 		return err
 	}
-	if h.Wait == 0 {
-		h.Wait = 90 * time.Second
-	}
-	return Wait443(e, h.Host, h.Wait)
+	return h.WaitServes(e)
 }
 
 // Send: the image to the server, loaded and started there with kexec
@@ -869,28 +899,62 @@ func (h *HZ) Send(e Env) error {
 	return nil
 }
 
-// Wait443: until a TCP connection to port 443 is taken (hz.sh wait)
-func Wait443(e Env, host string, limit time.Duration) error { return waitPort(e, host, "443", limit) }
+// WaitServes: until port 443 of the server answers TLS with the image's own certificate.
+// (hz.sh's wait takes any TCP connection for k15; but kexec comes a second after Send
+// returns, and until then whatever the old system has on port 443 would answer.)
+func (h *HZ) WaitServes(e Env) error {
+	leaf, err := firstCert(filepath.Join(h.Cert, "server.pem"))
+	if err != nil {
+		return err
+	}
+	name, err := os.ReadFile(filepath.Join(h.Out, "name"))
+	if err != nil {
+		return err
+	}
+	return waitServes(e, h.Host, orDefault(h.port, "443"), string(name), leaf, cmp.Or(h.Wait, 90*time.Second))
+}
 
-func waitPort(e Env, host, port string, limit time.Duration) error {
+func waitServes(e Env, host, port, name string, leaf *x509.Certificate, limit time.Duration) error {
 	addr := net.JoinHostPort(host, port)
-	for n := time.Duration(0); ; n += 2 * time.Second {
-		ctx, cancel := context.WithTimeout(e.Context(), 2*time.Second)
-		var d net.Dialer
+	end := time.Now().Add(limit)
+	pause := func(d time.Duration) error {
+		select {
+		case <-time.After(d):
+			return nil
+		case <-e.Context().Done():
+			return errStop
+		}
+	}
+	// (the old system's last second: nothing said in it counts)
+	if err := pause(2 * time.Second); err != nil {
+		return err
+	}
+	other := false
+	for {
+		ctx, cancel := context.WithTimeout(e.Context(), 4*time.Second)
+		d := tls.Dialer{Config: &tls.Config{ServerName: name, InsecureSkipVerify: true}} // (compared below, byte for byte)
 		c, err := d.DialContext(ctx, "tcp", addr)
 		cancel()
 		if err == nil {
+			peer := c.(*tls.Conn).ConnectionState().PeerCertificates
 			c.Close()
-			e.Log(addr + " answers")
-			return nil
+			if len(peer) > 0 && bytes.Equal(peer[0].Raw, leaf.Raw) {
+				e.Log(addr + " answers with the image's certificate: k15 runs there")
+				return nil
+			}
+			if !other {
+				e.Log(addr + " answers, with another certificate than the image's: waiting on")
+				other = true
+			}
 		}
-		if n+2*time.Second >= limit {
-			return fmt.Errorf("%s does not answer (hcloud server reset, and deploy again)", addr)
-		}
-		select {
-		case <-time.After(2 * time.Second):
-		case <-e.Context().Done():
+		if e.Context().Err() != nil {
 			return errStop
+		}
+		if time.Now().Add(2 * time.Second).After(end) {
+			return fmt.Errorf("%s does not answer with the image's certificate (hcloud server reset, and deploy again)", addr)
+		}
+		if err := pause(2 * time.Second); err != nil {
+			return err
 		}
 	}
 }

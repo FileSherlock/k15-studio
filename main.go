@@ -19,9 +19,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
+
+	"github.com/FileSherlock/k15-studio/internal/k15"
 )
 
 func main() {
@@ -67,8 +71,39 @@ func main() {
 			}
 		}()
 	}
+	go st.endOnSignal()
 	srv := &http.Server{Handler: st.handler(), ReadHeaderTimeout: 10 * time.Second}
 	fatal(srv.Serve(ln))
+}
+
+// endOnSignal: Ctrl-C (or SIGTERM) stops what runs, as the page's Stop does, and waits for
+// it to end, so that what it holds is cleaned up (a publish's key, in /dev/shm) and what it
+// started is stopped too; then the program ends. A second Ctrl-C ends it at once, and still
+// stops what was started and removes the key.
+func (st *Studio) endOnSignal() {
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	<-sig
+	st.mu.Lock()
+	j := st.current
+	st.mu.Unlock()
+	if j != nil && j.view(1<<30).State == "running" {
+		fmt.Println("\nk15-studio: stopping " + j.Title + " (Ctrl-C again: at once)")
+		if j.Warning != "" {
+			fmt.Println("  " + j.Warning)
+		}
+		j.stop()
+		select {
+		case <-j.done:
+		case <-sig:
+			j.kill()
+		case <-time.After(30 * time.Second):
+			fmt.Println("k15-studio: it did not end within 30 seconds")
+			j.kill()
+		}
+	}
+	k15.RemoveWorkDirs()
+	os.Exit(130)
 }
 
 func fatal(err error) {

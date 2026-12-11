@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
@@ -55,7 +56,8 @@ func (st *Studio) firmwareReady() bool {
 }
 
 // downloadFirmware gets what is not here yet, checks every file, and keeps it for next time.
-func (st *Studio) downloadFirmware(log func(string)) (map[string][]byte, error) {
+// (ctx: stopped with the job)
+func (st *Studio) downloadFirmware(ctx context.Context, log func(string)) (map[string][]byte, error) {
 	dir := st.firmwareDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -70,7 +72,11 @@ func (st *Studio) downloadFirmware(log func(string)) (map[string][]byte, error) 
 			continue
 		}
 		log("downloading " + fwURL + f.name)
-		resp, err := client.Get(fwURL + f.name)
+		req, err := http.NewRequestWithContext(ctx, "GET", fwURL+f.name, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}

@@ -1,6 +1,13 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +61,8 @@ func TestJobsForReal(t *testing.T) {
 		{Target: "x86", Action: "build", Site: site, Name: "192.0.2.80", Fixed: true, IP: "192.0.2.80", Port80: "page", NoCompress: true, CertMode: "private"},
 		{Target: "arm", Action: "build", Site: site, Name: "arm.studio.test", IP6: "2001:db8::80", CertMode: "private"},
 		{Target: "rpi4", Site: site, Name: "pi.studio.test", CertMode: "private", Firmware: "folder", FirmwareDir: fw},
+		{Target: "x86", Action: "build", Site: site, Name: "own.studio.test", CertMode: "own", CertDir: ownCert(t, "own.studio.test")},
+		{Target: "arm", Action: "build", Site: site, Name: "own.studio.test", CertMode: "own", CertDir: ownCert(t, "own.studio.test")},
 	} {
 		t.Run(f.Target+"-"+f.Name, func(t *testing.T) {
 			j, errs := st.plan(&f)
@@ -87,6 +96,9 @@ func TestJobsForReal(t *testing.T) {
 			if files < 2 {
 				t.Errorf("%d files to save", files)
 			}
+			if f.CertMode == "own" {
+				checkUntouched(t, f.CertDir, v.Lines)
+			}
 			// all it made, and the certificate: for its owner's eyes only
 			for _, d := range []string{filepath.Join(data, "builds"), filepath.Join(data, "certs")} {
 				filepath.Walk(d, func(p string, fi os.FileInfo, err error) error {
@@ -97,5 +109,46 @@ func TestJobsForReal(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// ownCert: a folder of the user's with a key and a certificate for name, as people keep
+// them: the folder open to all, the key readable by all (what k15-studio is to leave so)
+func ownCert(t *testing.T, name string) string {
+	dir := filepath.Join(t.TempDir(), "my cert")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(0, 3, 0)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kder, _ := x509.MarshalPKCS8PrivateKey(key)
+	os.WriteFile(filepath.Join(dir, "server.key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kder}), 0o644)
+	os.WriteFile(filepath.Join(dir, "server.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	for _, p := range []string{dir, filepath.Join(dir, "server.key"), filepath.Join(dir, "server.pem")} {
+		os.Chmod(p, map[bool]os.FileMode{true: 0o755, false: 0o644}[p == dir]) // (whatever the umask)
+	}
+	return dir
+}
+
+// checkUntouched: the folder of the user's is as ownCert made it, and the job said that
+// its key is readable by others
+func checkUntouched(t *testing.T, dir string, lines []string) {
+	t.Helper()
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Errorf("the folder of yours now holds %d files", len(entries))
+	}
+	for p, want := range map[string]os.FileMode{dir: 0o755, filepath.Join(dir, "server.key"): 0o644, filepath.Join(dir, "server.pem"): 0o644} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s is now %v", p, fi.Mode().Perm())
+		}
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "is readable by others than you") {
+		t.Error("the job did not say that the key is readable by others")
 	}
 }

@@ -67,6 +67,16 @@ func TestPlanRefuses(t *testing.T) {
 		"rescue": func(f *Form) { f.Action, f.Host, f.Provider, f.Rescue = "publish", "203.0.113.7", "custom", "a\nb" },
 		"email":  func(f *Form) { f.Action, f.Host, f.Provider, f.Email = "publish", "203.0.113.7", "ready", "a@b;c" },
 		"host ":  func(f *Form) { f.Target, f.Action, f.Host = "arm", "deploy", "-oProxyCommand=x" },
+		// (what could pass for an option where it is given to a program)
+		"hcloudKey": func(f *Form) {
+			f.Action, f.Host, f.Provider, f.HcloudServer, f.HcloudKey = "publish", "203.0.113.7", "hetzner", "web1", "-x"
+		},
+		"hcloudServer ": func(f *Form) {
+			f.Action, f.Host, f.Provider, f.HcloudServer, f.HcloudKey = "publish", "203.0.113.7", "hetzner", "--poll-interval=1", "k"
+		},
+		"email ": func(f *Form) {
+			f.Action, f.Host, f.Provider, f.Email = "publish", "203.0.113.7", "ready", "-x@example.org"
+		},
 	} {
 		f := good()
 		change(&f)
@@ -115,7 +125,7 @@ func TestPlanJobs(t *testing.T) {
 		t.Fatal(errs)
 	}
 	p := j.what.(*k15.Publish)
-	if p.Host != "203.0.113.7" || p.Name != "example.org" || p.Rescue != "hcloud server enable-rescue --ssh-key me web1 && hcloud server reset web1" ||
+	if p.Host != "203.0.113.7" || p.Name != "example.org" || p.Rescue != "hcloud server enable-rescue --ssh-key=me -- web1 && hcloud server reset -- web1" ||
 		p.Boot != "" || !p.First || p.Email != "a@example.org" || !p.Staging || p.Out != "" || p.Cert != "" || p.Pack.Cache != "600" || !p.Pack.Compress {
 		t.Errorf("publish: %+v", p)
 	}
@@ -225,5 +235,25 @@ func TestSession(t *testing.T) {
 	// only what was saved is shown in a file manager
 	if w := do("POST", "/api/reveal", `{"path":"/etc/passwd"}`, auth); w.Code != 403 {
 		t.Errorf("reveal: %d", w.Code)
+	}
+
+	// a job that has ended is not shown again once the page is done with it (Back); one
+	// that runs is
+	j := newJob()
+	j.ID, j.state = "j1", "running"
+	st.mu.Lock()
+	st.jobs[j.ID], st.current = j, j
+	st.mu.Unlock()
+	if w := do("POST", "/api/job/close", `{"id":"j1"}`, auth); w.Code != http.StatusConflict || st.current != j {
+		t.Errorf("a running job closed: %d", w.Code)
+	}
+	j.mu.Lock()
+	j.state = "ok"
+	j.mu.Unlock()
+	if w := do("POST", "/api/job/close", `{"id":"j1"}`, auth); w.Code != 200 || st.current != nil {
+		t.Errorf("an ended job not closed: %d", w.Code)
+	}
+	if w := do("GET", "/api/state", "", auth); !strings.Contains(w.Body.String(), `"job":""`) {
+		t.Errorf("the state after Back: %s", w.Body)
 	}
 }

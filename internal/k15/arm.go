@@ -511,12 +511,14 @@ func EFIDisk(image, disk string) (string, error) {
 // ---- k15-arm's Makefile: the image for PLAT=hz or rpi4 (virt: tests)
 
 // armPrefix: the toolchain's (toolchain/usr unpacked in the checkout, else the system's)
+// (the libraries the toolchain's programs need are its own: LD_LIBRARY_PATH says so, for
+// those programs alone)
 func (b *Build) armPrefix() (string, []string) {
-	env := []string{"LD_LIBRARY_PATH=" + filepath.Join(b.Arm, "toolchain/usr/lib/x86_64-linux-gnu")}
 	if fi, err := os.Stat(filepath.Join(b.Arm, "toolchain/usr/bin")); err == nil && fi.IsDir() {
-		return filepath.Join(b.Arm, "toolchain/usr/bin/aarch64-linux-gnu-"), env
+		return filepath.Join(b.Arm, "toolchain/usr/bin/aarch64-linux-gnu-"),
+			[]string{"LD_LIBRARY_PATH=" + filepath.Join(b.Arm, "toolchain/usr/lib/x86_64-linux-gnu")}
 	}
-	return "aarch64-linux-gnu-", env
+	return "aarch64-linux-gnu-", nil
 }
 
 // ArmGen: gen.py and pack.py into OUT/k15, and what the image includes of them, for GNU as
@@ -639,7 +641,7 @@ func (b *Build) ARM(e Env, plat string, disk bool) error {
 
 // Seal: the build's folder and the certificate's, for their owner's eyes only (chmod -R go=)
 func (b *Build) Seal() error {
-	for _, d := range []string{b.Out, b.Cert} {
+	for _, d := range b.ours() {
 		if d == "" {
 			continue
 		}
