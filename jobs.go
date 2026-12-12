@@ -200,15 +200,21 @@ func (j *Job) Exec(cmd *exec.Cmd) error {
 	j.mu.Unlock()
 	err := cmd.Wait()
 	j.mu.Lock()
-	if j.cmd == cmd {
+	cancelled := j.cancelled
+	if !cancelled && j.cmd == cmd {
 		j.cmd = nil
 	}
-	cancelled := j.cancelled
 	j.mu.Unlock()
 	if cancelled {
 		// (it ended, but what it started need not have: it is given the rest of five
-		// seconds, then SIGKILL)
+		// seconds, then SIGKILL. Until its group is gone the job still names it, so that
+		// kill, a second Ctrl-C, ends the group at once)
 		endGroup(cmd, 5*time.Second)
+		j.mu.Lock()
+		if j.cmd == cmd {
+			j.cmd = nil
+		}
+		j.mu.Unlock()
 	}
 	return err
 }
