@@ -35,15 +35,39 @@ func sha256hex(b []byte) string {
 
 // ArmSystem: the system for plat ("hz", "rpi4"), with an IPv4 address of its own or not
 // (DHCP), with IPv6 or not; its name (as k15-arm's make systems calls it) and bytes, which
-// must be what SHA256SUMS says
+// must be what SHA256SUMS says, and say they are that variant made with the defaults alone
+// (k15-arm's mkimage.py shipped: no option of a test, no DEBUG, CRYPTO and TSO as the
+// platform has them)
 func ArmSystem(plat string, fixed, v6 bool) (string, []byte, error) {
 	if plat != "hz" && plat != "rpi4" {
 		return "", nil, fmt.Errorf("PLAT=%s?", plat)
 	}
 	name := plat + map[bool]string{true: "-fixed", false: "-dhcp"}[fixed] + map[bool]string{true: "-v6", false: ""}[v6]
 	b, err := builtIn("systems", name+".bin")
-	return name, b, err
+	if err != nil {
+		return name, nil, err
+	}
+	if err := shippedArm(name, b); err != nil {
+		return name, nil, err
+	}
+	return name, b, nil
 }
+
+// shippedArm: that system is the one k15-arm's make systems ships as name (mkimage.py shipped)
+func shippedArm(name string, system []byte) error {
+	sid, err := sysID(system)
+	if err != nil {
+		return fmt.Errorf("the system %s built in: %v", name, err)
+	}
+	plat, _, _ := strings.Cut(name, "-")
+	if want := name + armShipped[plat]; Variant(sid.Flags) != want {
+		return fmt.Errorf("the system %s built in is the system %s, not %s: not one to ship", name, Variant(sid.Flags), want)
+	}
+	return nil
+}
+
+// armShipped: what a shipped system says it is behind its name (k15-arm's mkimage.py SHIPPED)
+var armShipped = map[string]string{"hz": " CRYPTO TSO", "rpi4": ""}
 
 // ArmSystems: how many systems are built in, every one of them what SHA256SUMS says
 func ArmSystems() (int, error) {
@@ -144,7 +168,7 @@ func Variant(flags byte) string {
 	for _, m := range []struct {
 		n string
 		f byte
-	}{{"CRYPTO", fCrypto}, {"TSO", fTSO}, {"TEST", fTest}, {"DEBUG", fDebug}} {
+	}{{"CRYPTO", fCrypto}, {"TSO", fTSO}, {"test options", fTest}, {"DEBUG", fDebug}} {
 		if flags&m.f != 0 {
 			s += " " + m.n
 		}

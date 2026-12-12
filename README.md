@@ -41,7 +41,7 @@ An image is a system with the descriptor, the key, the certificate chain and the
 it (`tools/mkimage.py`, in k15 and in k15-arm). That, and the rest of what their tools do, is
 done here in Go (`internal/k15`): k15's Makefile, the Python of `tools/` (`gen.py` with
 `ec.py`, `pack.py`, `mkimage.py`, `made.py`, `mkdisk.py`), `./k15 pack` and `./k15 publish`;
-k15-arm's `mkimage.py`, `efidisk.py` and `hz.sh`.
+k15-arm's `mkimage.py`, `made.py`, `efidisk.py` and `hz.sh`.
 
 So no Python, `make`, NASM, `openssl` or `curl` is needed. What it still runs is `ssh`, to
 reach a server: the system's own. Setup in the page says whether it is there.
@@ -80,7 +80,11 @@ What differs:
   what k15's `make` writes at `3a9db8b`: its commit and assembler are those that made the
   built-in system (k15 `3a9db8b`, NASM 3.01), its defines that system's, so
   `tools/repro.sh system MADE` in k15 makes the system again from them; the hashes are the
-  same.
+  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `2dcaffb` (GNU as
+  2.46: `make systems` there makes the built-in systems again).
+- A built-in ARM system must say it is the plain variant of its name (no option of a test,
+  no DEBUG, CRYPTO and TSO as its platform has them), as k15-arm's `mkimage.py shipped`
+  checks, or it is not used.
 - Publish checks certificates with Go's TLS and x509 in place of openssl. A certificate
   must be for server use, and a name must be in its subjectAltName (no fallback to the
   common name). Both are stricter, never looser.

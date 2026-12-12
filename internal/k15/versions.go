@@ -9,10 +9,15 @@ package k15
 // efidisk.py and hz.sh) is done here in Go.
 const (
 	K15Commit = "3a9db8b" // 2026-12-12: the system/image split
-	ArmCommit = "e46504f" // 2026-12-12: the system/image split
+	ArmCommit = "2dcaffb" // 2026-12-12: the systems with the defaults alone, made
 
 	// (what made says made the x86 systems: tools/repro.sh system MADE makes them again
 	// from the source at this commit, with this assembler)
 	K15Source        = "3a9db8bd43a07f5c8cfae2d3221ef31fe33763c9"
 	SystemsAssembler = "NASM version 3.01"
+
+	// (what made says made the ARM systems: make systems at this commit, with this assembler,
+	// makes them again)
+	ArmSource    = "2dcaffb8dfaba5df1aa01d54eaf8c7f2f65b6332"
+	ArmAssembler = "GNU assembler (GNU Binutils for Ubuntu) 2.46"
 )

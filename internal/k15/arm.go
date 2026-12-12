@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"unicode/utf16"
@@ -290,7 +292,105 @@ func (b *Build) ArmImage(e Env, plat string) error {
 	si, _ := os.Stat(filepath.Join(b.Out, "site.bin"))
 	e.Log(fmt.Sprintf("%s: %d bytes: the system %s (%d bytes, sha256 %x), and behind it the descriptor, the key, the chain and the site (%d bytes)",
 		out, len(img), name, len(system), h, si.Size()))
+	if _, err := ArmMade(b.Out, b.Pack, b.Pack.Headers); err != nil {
+		return err
+	}
+	e.Log(filepath.Join(b.Out, "made") + " says how it was made, and what it is without its key")
 	return nil
+}
+
+// ArmMade: k15-arm's tools/made.py OUT AS ASFLAGS: OUT/made, how the ARM image was made and
+// what it is without its key. The lines are made.py's, as make writes them at ArmSource with
+// the system it ships: the commit and the assembler that made the systems built in, the
+// defines the system was assembled with (its variant's: what SYSID says); the line that says
+// what packed the site says this program did.
+func ArmMade(out string, o PackOptions, headersEnv string) (string, error) {
+	image, err := os.ReadFile(filepath.Join(out, "kernel8.img"))
+	if err != nil {
+		return "", err
+	}
+	system, err := os.ReadFile(filepath.Join(out, "system.bin"))
+	if err != nil {
+		return "", err
+	}
+	site, err := os.ReadFile(filepath.Join(out, "site.bin"))
+	if err != nil {
+		return "", err
+	}
+	sid, d, err := VerifyImage(system, image)
+	if err != nil {
+		return "", fmt.Errorf("made: %v", err)
+	}
+	at := len(system) + dKey // where the key is: behind the descriptor
+	keyless := !bytes.ContainsFunc(image[at:at+32], func(r rune) bool { return r != 0 })
+	image = append([]byte(nil), image...)
+	clear(image[at : at+32])
+	if len(site) > len(image) || !bytes.Equal(image[len(image)-len(site):], site) {
+		return "", errors.New("made: the image does not end with the site")
+	}
+	// (the Makefile's ASFLAGS, as it says them: TEST, VIRT, HZ, then the options, CRYPTO and
+	// the variant; a shipped system has no option)
+	bit := func(f byte) int {
+		if sid.Flags&f != 0 {
+			return 1
+		}
+		return 0
+	}
+	defines := fmt.Sprintf("--defsym TEST=0 --defsym VIRT=%d --defsym HZ=%d", bit(fVirt|fHZ), bit(fHZ))
+	for _, m := range []struct {
+		f byte
+		d string
+	}{{fCrypto, "CRYPTO=1"}, {fOurIP, "OURIP=1"}, {fOurIP6, "OURIP6=1"}} {
+		if sid.Flags&m.f != 0 {
+			defines += " --defsym " + m.d
+		}
+	}
+	ourip, ip6 := "none", "none"
+	if d.OURIP != 0 {
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], d.OURIP)
+		ourip = netip.AddrFrom4(b).String()
+	}
+	if d.IP6 != [16]byte{} {
+		ip6 = netip.AddrFrom16(d.IP6).String()
+	}
+	desc := fmt.Sprintf("ROLAST=%d BSSOFF=%d OURIP=%s EECERT_LEN=%d IP6=%s SITE_OFF=%d SITE_LEN=%d PT_MASK=%d AT_OFF=%d "+
+		"P80_OFF=%d P80_LEN=%d OBMAX_DIV_P80=%d P80_ROOM=%d A_404=%d A_405=%d A_400=%d IP6S=%d HS_SHIFT=%d",
+		d.ROLAST, d.BSSOFF, ourip, d.EECERTLen, ip6, d.SiteOff, d.SiteLen, d.PTMask, d.ATOff, d.P80Off, d.P80Len,
+		d.OBMaxDivP80, d.P80Room, d.A404, d.A405, d.A400, d.IP6S, d.HSShift)
+	gen, err := os.ReadFile(filepath.Join(out, "k15", "gen.inc"))
+	if err != nil {
+		return "", err
+	}
+	name, err := os.ReadFile(filepath.Join(out, "name"))
+	if err != nil {
+		return "", err
+	}
+	compress := "1"
+	if !o.Compress {
+		compress = "0"
+	}
+	key := "its 32 bytes"
+	if keyless {
+		key = "none (an image for comparing: it cannot sign)"
+	}
+	text := fmt.Sprintf(`commit: %s
+assembler: %s
+system: %s, %d bytes, sha256 %s
+defines: %s
+descriptor: %s
+chain: %s
+site: NAME=%s P80=%s HSTS=%s CACHE=%s COMPRESS=%s HEADERS=%s
+packed with: %s
+key: %s at %d
+without its key, sha256 of
+  the system (%d bytes): %s
+  the site (%d bytes): %s
+  the image (%d bytes): %s
+`, ArmSource, ArmAssembler, Variant(sid.Flags), len(system), sha256hex(system), defines, desc,
+		sha256hex(gen), pyStrip(string(name)), orDefault(o.P80, "page"), o.HSTS, o.Cache, compress, headersEnv, PackedWith,
+		key, at, len(system), sha256hex(system), len(site), sha256hex(site), len(image), sha256hex(image))
+	return text, os.WriteFile(filepath.Join(out, "made"), []byte(text), 0o666)
 }
 
 // ArmDisk: the disk UEFI starts the hz image from

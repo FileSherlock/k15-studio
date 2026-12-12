@@ -58,6 +58,56 @@ func TestArmSystemsBuiltIn(t *testing.T) {
 	if _, _, err := ArmSystem("virt", false, false); err == nil {
 		t.Error("a virt system")
 	}
+	// a system for tests (or with DEBUG, or without CRYPTO on hz) is none to ship, whatever its name
+	_, hz, _ := ArmSystem("hz", false, false)
+	for flag, what := range map[byte]string{fTest: "test options", fDebug: "DEBUG", fCrypto: "no CRYPTO", fOurIP6: "another variant"} {
+		b := append([]byte(nil), hz...)
+		b[len(b)-sysIDLen+5] ^= flag
+		if err := shippedArm("hz-dhcp", b); err == nil || !strings.Contains(err.Error(), "not one to ship") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if err := shippedArm("hz-dhcp", hz); err != nil {
+		t.Error(err)
+	}
+}
+
+// sameArmMade: made as k15-arm's make writes it and as ArmMade does: the same, but who
+// packed the site; and the commit and assembler, where the checkout is not at ArmSource or
+// its assembler is not ArmAssembler (then make's say so, and ours what made the systems)
+func sameArmMade(t testing.TB, arm, a, b string) {
+	t.Helper()
+	head, _ := exec.Command("git", "-C", arm, "rev-parse", "HEAD").Output()
+	dirty, _ := exec.Command("git", "-C", arm, "status", "--porcelain", "--untracked-files=no").Output()
+	pinned := strings.TrimSpace(string(head)) == ArmSource && len(dirty) == 0
+	as := filepath.Join(arm, "toolchain", "usr", "bin", "aarch64-linux-gnu-as")
+	if _, err := os.Stat(as); err != nil {
+		as = "aarch64-linux-gnu-as"
+	}
+	cmd := exec.Command(as, "--version")
+	cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Join(arm, "toolchain", "usr", "lib", "x86_64-linux-gnu"))
+	v, _ := cmd.Output()
+	sameAs := strings.SplitN(string(v), "\n", 2)[0] == ArmAssembler
+	read := func(d string) string {
+		data, err := os.ReadFile(filepath.Join(d, "made"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keep []string
+		for _, l := range strings.Split(string(data), "\n") {
+			if !strings.HasPrefix(l, "packed with: ") && (pinned || !strings.HasPrefix(l, "commit: ")) &&
+				(sameAs || !strings.HasPrefix(l, "assembler: ")) {
+				keep = append(keep, l)
+			}
+		}
+		return strings.Join(keep, "\n")
+	}
+	if x, y := read(a), read(b); x != y {
+		t.Errorf("made differs:\n%s\n--- go:\n%s", x, y)
+	}
+	if !pinned {
+		t.Logf("(the k15-arm checkout is not %s, as it was committed: made's commit line is not compared)", ArmSource)
+	}
 }
 
 // The systems built in are k15-arm's (make systems there, then copy systems/ here: what the
@@ -405,6 +455,7 @@ func TestArmAgainstMake(t *testing.T) {
 			}
 			sameFiles(t, mk, gout, "system.bin", "kernel8.img", "site.bin", "site.json", "page80.bin", "ca.pem", "name")
 			sameFiles(t, filepath.Join(mk, "k15"), filepath.Join(gout, "k15"), genFiles...)
+			sameArmMade(t, arm, mk, gout)
 			if c.plat == "hz" {
 				if out, err := exec.Command("python3", "-B", filepath.Join(arm, "tools", "efidisk.py"), filepath.Join(mk, "kernel8.img"), filepath.Join(mk, "disk.img")).CombinedOutput(); err != nil {
 					t.Fatalf("efidisk.py: %v %s", err, out)
