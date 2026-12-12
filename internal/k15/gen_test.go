@@ -13,7 +13,9 @@ import (
 	"testing"
 )
 
-var genFiles = []string{"ca.pem", "name", "conf.inc", "gen.inc", "ec.inc", "step.inc", "regs.inc"}
+// (gen.py writes the system's public part too, ec.inc, step.inc and curve.inc: in the systems
+// built in, they are none of an image's)
+var genFiles = []string{"ca.pem", "name", "conf.inc", "gen.inc", "regs.inc"}
 
 // runGenPy: k15's tools/gen.py OUT, as make runs it
 func runGenPy(t testing.TB, k15, out string, o GenOptions) {

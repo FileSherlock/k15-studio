@@ -5,7 +5,7 @@
 //	      [--cache S] [--header 'Name: value'] [--no-compress] [--rescue CMD] [--boot CMD]
 //	      [--disk DEV] [--first] [--if-due] [--days N] [--email ADDRESS] [--staging]
 //
-// K15: the k15 checkout (the current folder); K15_SSH: the ssh program.
+// K15_SSH: the ssh program. (Nothing of a k15 checkout is used: the system is built in.)
 package main
 
 import (
@@ -58,14 +58,9 @@ func main() {
 	if len(a) < 3 || a[0] != "publish" {
 		die("k15go publish SITE HOST -n NAME ...")
 	}
-	dir, _ := os.Getwd()
-	src := os.Getenv("K15")
-	if src == "" {
-		src = dir
-	}
 	site, _ := filepath.Abs(a[1])
 	p := &k15.Publish{Host: a[2], SSH: os.Getenv("K15_SSH"), Days: 30}
-	p.K15, p.Site = src, site
+	p.Site = site
 	p.Pack = k15.PackOptions{P80: "redirect", Cache: "600", Compress: true}
 	var headers []string
 	for i := 3; i < len(a); i++ {

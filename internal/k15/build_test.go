@@ -26,9 +26,14 @@ func need(t testing.TB, progs ...string) {
 	}
 }
 
-// sameMade: made, but for the line that says what packed the site
-func sameMade(t testing.TB, a, b string) {
+// sameMade: made, but for the line that says what packed the site; and the commit and the
+// assembler only where the checkout is K15Source and its nasm the one that made the systems
+func sameMade(t testing.TB, k15, a, b string) {
 	t.Helper()
+	head, _ := exec.Command("git", "-C", k15, "rev-parse", "HEAD").Output()
+	dirty, _ := exec.Command("git", "-C", k15, "status", "--porcelain", "--untracked-files=no").Output()
+	nasm, _ := exec.Command("nasm", "-v").Output()
+	pinned := strings.TrimSpace(string(head)) == K15Source && len(dirty) == 0
 	read := func(d string) string {
 		data, err := os.ReadFile(filepath.Join(d, "made"))
 		if err != nil {
@@ -36,7 +41,8 @@ func sameMade(t testing.TB, a, b string) {
 		}
 		var keep []string
 		for _, l := range strings.Split(string(data), "\n") {
-			if !strings.HasPrefix(l, "packed with: ") {
+			if !strings.HasPrefix(l, "packed with: ") && (pinned || !strings.HasPrefix(l, "commit: ")) &&
+				(strings.TrimSpace(string(nasm)) == SystemsAssembler || !strings.HasPrefix(l, "assembler: ")) {
 				keep = append(keep, l)
 			}
 		}
@@ -44,6 +50,9 @@ func sameMade(t testing.TB, a, b string) {
 	}
 	if x, y := read(a), read(b); x != y {
 		t.Errorf("made differs:\n%s\n--- go:\n%s", x, y)
+	}
+	if !pinned {
+		t.Logf("(the checkout is not %s, as it was committed: made's commit line is not compared)", K15Source)
 	}
 }
 
@@ -61,7 +70,8 @@ var x86Cases = []buildCase{
 }
 
 // The same image as k15's make: the site, the certificate and the options the same, every
-// file it makes the same bytes.
+// file it makes the same bytes; the system make assembles is the one built in (and Go runs
+// no program for it).
 func TestX86AgainstMake(t *testing.T) {
 	k15 := k15Checkout(t)
 	need(t, "make", "nasm")
@@ -88,14 +98,14 @@ func TestX86AgainstMake(t *testing.T) {
 			} else {
 				t.Logf("make: %s", bytes.TrimSpace(out))
 			}
-			b := &Build{K15: k15, Out: gout, Cert: cert, Site: site, Name: c.name, SANs: c.sans, IP: c.ip, IP6: c.ip6, Pack: opt}
+			b := &Build{Out: gout, Cert: cert, Site: site, Name: c.name, SANs: c.sans, IP: c.ip, IP6: c.ip6, Pack: opt}
 			if err := b.X86(testEnv{t}); err != nil {
 				t.Fatal(err)
 			}
-			sameFiles(t, mk, gout, "os.bin", "disk.img", "boot.bin", "efi.bin", "delta", "site.bin", "site.inc", "site.json",
-				"page80.bin", "gen.inc", "conf.inc", "ec.inc", "step.inc", "regs.inc", "ca.pem", "name")
-			sameMade(t, mk, gout)
-			for _, f := range []string{"os.bin", "disk.img", "regs.inc", "os.lst"} {
+			sameFiles(t, mk, gout, "os.bin", "disk.img", "boot.bin", "efi.bin", "sys/system.bin", "site.bin", "site.inc", "site.json",
+				"page80.bin", "gen.inc", "conf.inc", "regs.inc", "ca.pem", "name")
+			sameMade(t, k15, mk, gout)
+			for _, f := range []string{"os.bin", "disk.img", "regs.inc"} {
 				if fi, err := os.Stat(filepath.Join(gout, f)); err != nil || fi.Mode().Perm()&0o077 != 0 {
 					t.Errorf("%s is not for its owner's eyes only", f)
 				}
@@ -104,21 +114,23 @@ func TestX86AgainstMake(t *testing.T) {
 	}
 }
 
+// The checkout's tools are the ones this port follows (k15's main: when it has moved on, what
+// changed is to be ported), and a file that differs is named
 func TestCheckTools(t *testing.T) {
 	k15 := k15Checkout(t)
-	if err := CheckTools(k15, ToolsX86Build); err != nil {
-		t.Skipf("this k15 is not the one k15-studio follows: %v", err)
+	if err := checkTools(k15); err != nil {
+		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	for _, f := range []string{"Makefile", "tools/gen.py", "tools/ec.py", "tools/pack.py", "tools/mkdisk.py", "tools/made.py", "tools/jcc.py"} {
+	for f := range knownTools {
 		b, _ := os.ReadFile(filepath.Join(k15, f))
 		if f == "tools/pack.py" {
 			b = append(b, '\n')
 		}
 		write(t, filepath.Join(dir, f), b)
 	}
-	err := CheckTools(dir, ToolsX86Build)
-	if err == nil || !strings.Contains(err.Error(), "k15/tools/pack.py") || strings.Contains(err.Error(), "gen.py") {
+	err := checkTools(dir)
+	if err == nil || !strings.Contains(err.Error(), "tools/pack.py in") || strings.Contains(err.Error(), "gen.py") {
 		t.Fatalf("a changed pack.py: %v", err)
 	}
 }
@@ -136,5 +148,22 @@ func TestShellQuote(t *testing.T) {
 				t.Errorf("bash reads %q back as %q (%v)", s, out, err)
 			}
 		}
+	}
+}
+
+// Prepare takes away what an image assembled here before left (its listing holds the key)
+func TestPrepareRemovesOld(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "build")
+	for _, f := range []string{"os.lst", "os.sizing", "delta", "ec.inc", "step.inc"} {
+		write(t, filepath.Join(out, f), []byte("old"))
+	}
+	write(t, filepath.Join(out, "made"), []byte("kept"))
+	b := &Build{Out: out, Cert: filepath.Join(t.TempDir(), "cert")}
+	if err := b.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := os.ReadDir(out)
+	if len(left) != 1 || left[0].Name() != "made" {
+		t.Errorf("left: %v", left)
 	}
 }

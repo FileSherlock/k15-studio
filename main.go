@@ -6,8 +6,8 @@
 //
 // Behind the page it does in Go what k15's and k15-arm's tools do (internal/k15: their
 // Makefiles, the Python of tools/, ./k15 pack and publish, tools/hz.sh), with the same bytes
-// coming out, from the checkouts' sources at the commits it follows. What it still runs:
-// NASM for x86-64, GNU as, ld and objcopy for AArch64, and ssh to reach a server.
+// coming out, of their systems (make systems at the commits it follows), which are built
+// in. What it still runs is ssh, to reach a server.
 package main
 
 import (
@@ -29,7 +29,6 @@ import (
 )
 
 func main() {
-	k15Flag := flag.String("k15", "", "the k15 checkout, for x86-64 (default: $K15, or k15 beside this program, the working folder or ~/code)")
 	dataFlag := flag.String("data", "", "where builds, certificates and firmware are kept (default: ~/.local/share/k15-studio)")
 	noOpen := flag.Bool("no-browser", false, "print the page's address instead of opening a browser")
 	flag.Parse()
@@ -41,11 +40,6 @@ func main() {
 	}
 	st := newStudio(data)
 	st.loadSettings()
-	if *k15Flag != "" {
-		st.settings.K15 = absPath(*k15Flag)
-	} else if !isK15(st.settings.K15) {
-		st.settings.K15 = findCheckout("K15", "k15", isK15)
-	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -167,36 +161,6 @@ func isFile(p string) bool {
 func isDir(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
-}
-
-func isK15(dir string) bool {
-	return dir != "" && isFile(filepath.Join(dir, "k15")) && isFile(filepath.Join(dir, "tools", "pack.py")) &&
-		isFile(filepath.Join(dir, "src", "os.asm"))
-}
-
-// findCheckout looks for a checkout named name: in $env, beside this program, beside and in
-// the working folder, and in ~/code, ~/src and ~.
-func findCheckout(env, name string, ok func(string) bool) string {
-	var tries []string
-	if v := os.Getenv(env); v != "" {
-		tries = append(tries, v)
-	}
-	if exe, err := os.Executable(); err == nil {
-		d := filepath.Dir(exe)
-		tries = append(tries, filepath.Join(d, name), filepath.Join(d, "..", name))
-	}
-	if wd, err := os.Getwd(); err == nil {
-		tries = append(tries, filepath.Join(wd, name), filepath.Join(wd, "..", name), wd)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		tries = append(tries, filepath.Join(home, "code", name), filepath.Join(home, "src", name), filepath.Join(home, name))
-	}
-	for _, t := range tries {
-		if t = absPath(t); ok(t) {
-			return t
-		}
-	}
-	return ""
 }
 
 func openBrowser(url string) error {

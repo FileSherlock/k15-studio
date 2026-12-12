@@ -442,9 +442,6 @@ func (m *machine) certNew(csr, dst string) error {
 
 // Run: k15 publish SITE HOST -n NAME ...
 func (p *Publish) Run(e Env) error {
-	if err := CheckTools(p.K15, ToolsX86Publish); err != nil {
-		return err
-	}
 	if p.Name == "" {
 		return failed("publish: for which name? (-n NAME)")
 	}

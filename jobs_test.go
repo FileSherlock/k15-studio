@@ -17,24 +17,12 @@ import (
 )
 
 // The studio's jobs as they run from the page: each ends well, and what it leaves is for its
-// owner's eyes only. ARM's and the Pi's need nothing but this program; x86's the real k15
-// checkout (K15, or beside this one) and NASM, and are left out without them. With a PATH
-// that has no python3 and no make in it, this shows that they are not needed:
+// owner's eyes only. They need nothing but this program (no checkout, no assembler): with
+// a PATH that has none of python3, make, nasm and git in it, this shows it:
 //
-//	go test -c -o /tmp/s && PATH=<nasm, git only> /tmp/s -test.run Real
+//	go test -c -o /tmp/s && PATH= /tmp/s -test.run Real
 func TestJobsForReal(t *testing.T) {
-	k15dir := os.Getenv("K15")
-	if k15dir == "" {
-		k15dir, _ = filepath.Abs("../k15")
-	}
-	x86 := isK15(k15dir)
-	if _, err := exec.LookPath("nasm"); err != nil {
-		x86 = false
-	}
-	if !x86 {
-		t.Log("(no k15 checkout beside this one, K15=, or no nasm: the x86 jobs are left out)")
-	}
-	for _, p := range []string{"python3", "make"} {
+	for _, p := range []string{"python3", "make", "nasm", "git"} {
 		if _, err := exec.LookPath(p); err == nil {
 			t.Logf("(%s is on the PATH: run with a PATH without it to see that the jobs do not use it)", p)
 		}
@@ -44,7 +32,6 @@ func TestJobsForReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := newStudio(data)
-	st.settings = Settings{K15: k15dir}
 	site := filepath.Join(t.TempDir(), "my site")
 	os.MkdirAll(filepath.Join(site, "css"), 0o755)
 	os.WriteFile(filepath.Join(site, "index.html"), []byte("<!doctype html><title>k15</title><p>"+strings.Repeat("studio ", 400)), 0o644)
@@ -64,9 +51,6 @@ func TestJobsForReal(t *testing.T) {
 		{Target: "arm", Action: "build", Site: site, Name: "own.studio.test", CertMode: "own", CertDir: ownCert(t, "own.studio.test")},
 	} {
 		t.Run(f.Target+"-"+f.Name, func(t *testing.T) {
-			if f.Target == "x86" && !x86 {
-				t.Skip("no k15 checkout or no nasm")
-			}
 			j, errs := st.plan(&f)
 			if errs != nil {
 				t.Fatal(errs)

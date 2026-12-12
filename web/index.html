@@ -336,22 +336,13 @@
 <dialog id="setup">
   <form method="dialog" class="dialog-body" id="setupForm">
     <h2>Setup</h2>
-    <p class="help">For ARM servers and the Raspberry Pi nothing is needed: k15-arm's systems are built into k15-studio. For x86-64 it builds from the sources of the k15 checkout on this machine, with NASM. Its tools' work (packing, certificates, disks, publishing) it does itself; to reach a server it uses ssh.</p>
-    <div class="field">
-      <label for="setK15">k15 checkout <span class="opt">for x86-64</span></label>
-      <div class="row">
-        <input id="setK15" type="text" autocomplete="off" spellcheck="false">
-        <button type="button" class="secondary" data-browse="setK15">Browse…</button>
-      </div>
-      <p class="err" data-err="k15"></p>
-    </div>
+    <p class="help">Nothing is needed to make an image: k15's and k15-arm's systems are built into k15-studio, and it does their tools' work (packing, certificates, disks, publishing) itself. To reach a server it uses ssh.</p>
     <table class="checks">
       <tbody id="checks"></tbody>
     </table>
     <p class="help">Builds, private certificates and the Pi firmware are kept in <code id="dataDir"></code>, readable by you only.</p>
     <div class="dialog-buttons">
-      <button type="button" class="secondary" id="setupCancel">Close</button>
-      <button type="button" class="primary" id="setupSave">Save</button>
+      <button type="button" class="primary" id="setupCancel">Close</button>
     </div>
   </form>
 </dialog>

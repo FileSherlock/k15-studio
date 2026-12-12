@@ -26,7 +26,6 @@ import (
 var webFS embed.FS
 
 type Settings struct {
-	K15     string `json:"k15"` // (x86 alone: ARM's systems are built in)
 	SaveDir string `json:"saveDir"`
 }
 
@@ -67,7 +66,6 @@ func (st *Studio) handler() http.Handler {
 	mux.Handle("GET /", files)
 	mux.HandleFunc("POST /api/session", st.apiSession)
 	mux.HandleFunc("GET /api/state", st.authed(st.apiState))
-	mux.HandleFunc("POST /api/settings", st.authed(st.apiSettings))
 	mux.HandleFunc("POST /api/form", st.authed(st.apiForm))
 	mux.HandleFunc("GET /api/browse", st.authed(st.apiBrowse))
 	mux.HandleFunc("GET /api/site", st.authed(st.apiSite))
@@ -167,43 +165,29 @@ type Check struct {
 
 // what each thing to do needs
 var needs = map[string][]string{
-	"x86/build":   {"k15", "k15ver", "nasm"},
-	"x86/publish": {"k15", "k15ver", "nasm", "ssh"},
+	"x86/build":   {"x86sys"},
+	"x86/publish": {"x86sys", "ssh"},
 	"arm/build":   {"armsys"},
 	"arm/deploy":  {"armsys", "ssh"},
 	"rpi4/build":  {"armsys"},
 }
 
 func (st *Studio) checks() []Check {
-	st.mu.Lock()
-	set := st.settings
-	st.mu.Unlock()
 	var c []Check
 	add := func(id, label string, ok bool, detail, hint string) {
 		c = append(c, Check{ID: id, Label: label, OK: ok, Detail: detail, Hint: hint})
 	}
-	add("k15", "k15 checkout", isK15(set.K15), orDefault(set.K15, "not found"), "git clone https://github.com/FileSherlock/k15, then set its folder here")
-	// ARM servers and the Pi: k15-arm's systems, built into this program (no checkout, no assembler)
+	// the systems, built into this program (no checkout, no assembler)
+	if n, err := k15.X86Systems(); err != nil {
+		add("x86sys", "k15 systems", false, err.Error(), "a k15-studio built from a whole checkout")
+	} else {
+		add("x86sys", "k15 systems", true, fmt.Sprintf("built in: %d, from k15 %s", n, k15.K15Commit), "")
+	}
 	if n, err := k15.ArmSystems(); err != nil {
 		add("armsys", "k15-arm systems", false, err.Error(), "a k15-studio built from a whole checkout")
 	} else {
 		add("armsys", "k15-arm systems", true, fmt.Sprintf("built in: %d, from k15-arm %s", n, k15.ArmCommit), "")
 	}
-	// what k15-studio does in Go is what these versions of k15's tools do: it makes nothing
-	// with others
-	version := func(id, label, dir, repo, commit string, ok bool) {
-		if !ok {
-			add(id, label, false, "no checkout", "")
-			return
-		}
-		at := orDefault(firstLine(run(2*time.Second, "git", "-C", dir, "rev-parse", "--short", "HEAD")), "?")
-		if err := k15.CheckTools(dir, k15.ToolFiles(repo)); err != nil {
-			add(id, label, false, "at "+at+": its tools are not the ones k15-studio follows", "git -C "+dir+" checkout "+commit+" (k15-studio does in Go what "+repo+" does at "+commit+")")
-			return
-		}
-		add(id, label, true, "at "+at+": its tools are the ones k15-studio follows (as at "+commit+")", "")
-	}
-	version("k15ver", "k15's tools", set.K15, "k15", k15.K15Commit, isK15(set.K15))
 	tool := func(id, cmd, hint string, versionArgs ...string) {
 		p, err := exec.LookPath(cmd)
 		if err != nil {
@@ -218,7 +202,6 @@ func (st *Studio) checks() []Check {
 		}
 		add(id, cmd, true, detail, "")
 	}
-	tool("nasm", "nasm", "sudo apt install nasm (k15 is checked with NASM 3.01)", "-v")
 	tool("ssh", "ssh", "sudo apt install openssh-client")
 	if p, err := exec.LookPath("hcloud"); err == nil {
 		add("hcloud", "hcloud (optional)", true, p, "")
@@ -288,35 +271,6 @@ func (st *Studio) apiState(w http.ResponseWriter, r *http.Request) {
 		"checks": checks, "missing": missing, "job": job,
 		"firmware": map[string]any{"ready": st.firmwareReady(), "release": fwRelease, "commit": fwCommit},
 	})
-}
-
-func (st *Studio) apiSettings(w http.ResponseWriter, r *http.Request) {
-	var in Settings
-	if err := readJSON(r, &in); err != nil {
-		fail(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	errs := formErrors{}
-	k15, save := absPath(strings.TrimSpace(in.K15)), absPath(strings.TrimSpace(in.SaveDir))
-	if k15 != "" && !isK15(k15) {
-		errs["k15"] = "No k15 checkout there (it has ./k15, tools/pack.py and src/os.asm)."
-	}
-	if save != "" && !isDir(save) {
-		errs["saveDir"] = "That folder is not there."
-	}
-	if len(errs) > 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"errors": errs})
-		return
-	}
-	st.mu.Lock()
-	st.settings = Settings{K15: k15, SaveDir: save}
-	err := st.saveSettings()
-	st.mu.Unlock()
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	st.apiState(w, r)
 }
 
 // apiForm keeps what the form last said (no secret is in it), for the next start: the page's

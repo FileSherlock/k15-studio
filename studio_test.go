@@ -13,7 +13,7 @@ import (
 	"github.com/FileSherlock/k15-studio/internal/k15"
 )
 
-// a studio with a checkout that looks like k15's, and a site
+// a studio, and a site
 func testStudio(t *testing.T) (*Studio, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -23,19 +23,13 @@ func testStudio(t *testing.T) (*Studio, string) {
 			t.Fatal(err)
 		}
 	}
-	k15 := filepath.Join(root, "k15")
-	for _, p := range []string{"k15", "tools/pack.py", "src/os.asm"} {
-		touch(filepath.Join(k15, p))
-	}
 	site := filepath.Join(root, "my site")
 	touch(filepath.Join(site, "index.html"))
 	data, err := dataDir(filepath.Join(root, "data"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := newStudio(data)
-	st.settings = Settings{K15: k15}
-	return st, site
+	return newStudio(data), site
 }
 
 func TestPlanRefuses(t *testing.T) {
@@ -81,15 +75,11 @@ func TestPlanRefuses(t *testing.T) {
 			t.Errorf("%s: not refused (%v)", field, errs)
 		}
 	}
-	// no checkout: said so for x86; ARM and the Pi need none (their systems are built in)
-	st.settings.K15 = ""
-	if _, errs := st.plan(ptr(good())); errs["setup"] == "" {
-		t.Error("no k15 checkout, and nothing said")
-	}
+	// no checkout and no assembler for any of them: their systems are built in
 	for _, f := range []Form{{Target: "arm", Action: "build", Site: site, Name: "example.org", CertMode: "private"},
 		{Target: "rpi4", Site: site, Name: "example.org", CertMode: "private"}} {
 		if _, errs := st.plan(&f); errs != nil {
-			t.Errorf("%s without a checkout: %v", f.Target, errs)
+			t.Errorf("%s: %v", f.Target, errs)
 		}
 	}
 }
@@ -98,7 +88,6 @@ func ptr[T any](v T) *T { return &v }
 
 func TestPlanJobs(t *testing.T) {
 	st, site := testStudio(t)
-	k15dir := st.settings.K15
 
 	// x86, an image: every option as the k15 tool has it; the site's path as it is (a blank)
 	j, errs := st.plan(&Form{Target: "x86", Action: "build", Site: site, Name: "example.org",
@@ -108,7 +97,7 @@ func TestPlanJobs(t *testing.T) {
 		t.Fatal(errs)
 	}
 	b := j.what.(*k15.Build)
-	want := k15.Build{K15: k15dir, Out: b.Out, Cert: b.Cert, Site: site, Name: "example.org", SANs: []string{"www.example.org"},
+	want := k15.Build{Out: b.Out, Cert: b.Cert, Site: site, Name: "example.org", SANs: []string{"www.example.org"},
 		IP: "192.0.2.5", IP6: "2001:db8::5",
 		Pack: k15.PackOptions{P80: "page", HSTS: "31536000", Cache: "600", Headers: "X-A: 'b' $c;;X-D: e;;", Compress: false}}
 	if !reflect.DeepEqual(*b, want) {
@@ -258,5 +247,28 @@ func TestSession(t *testing.T) {
 	}
 	if w := do("GET", "/api/state", "", auth); !strings.Contains(w.Body.String(), `"job":""`) {
 		t.Errorf("the state after Back: %s", w.Body)
+	}
+}
+
+// Setup: the systems built in are there, and an image needs nothing else (no checkout, no
+// assembler); a publish or a deploy needs ssh
+func TestChecks(t *testing.T) {
+	st, _ := testStudio(t)
+	ok := map[string]bool{}
+	for _, c := range st.checks() {
+		ok[c.ID] = c.OK
+		if c.ID == "x86sys" || c.ID == "armsys" {
+			t.Logf("%s: %s", c.Label, c.Detail)
+		}
+	}
+	if !ok["x86sys"] || !ok["armsys"] {
+		t.Errorf("the systems built in: %v", ok)
+	}
+	for what, ids := range needs {
+		for _, id := range ids {
+			if _, there := ok[id]; !there || id != "ssh" && !strings.HasSuffix(id, "sys") {
+				t.Errorf("%s needs %s", what, id)
+			}
+		}
 	}
 }

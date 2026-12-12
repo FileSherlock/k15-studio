@@ -306,7 +306,7 @@ func (b *Build) ArmDisk(e Env) error {
 // ARM: the whole image (make PLAT=hz or rpi4), and with disk the disk UEFI starts it from
 func (b *Build) ARM(e Env, plat string, disk bool) error {
 	for _, step := range []func() error{
-		func() error { return b.Prepare(nil) },
+		b.Prepare,
 		func() error { return b.ArmGen(e) },
 		func() error { return b.ArmPack(e) },
 		func() error { return b.ArmImage(e, plat) },

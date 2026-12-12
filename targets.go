@@ -133,11 +133,6 @@ func cleanList(in []string) []string {
 // plan checks a form and makes the job it asks for.
 func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	errs := formErrors{}
-	st.mu.Lock()
-	set := st.settings
-	st.mu.Unlock()
-	k15dir := set.K15
-
 	switch f.Target {
 	case "x86":
 		if f.Action != "build" && f.Action != "publish" {
@@ -153,11 +148,6 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		errs["target"] = "Choose a system."
 		return nil, errs
 	}
-	// (x86 is assembled from the k15 checkout; ARM's systems are built into this program)
-	if f.Target == "x86" && !isK15(k15dir) {
-		errs["setup"] = "The k15 checkout is not found: set it under Setup."
-	}
-
 	// the site
 	site := ""
 	if f.Site == "" {
@@ -333,7 +323,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 
 	// what every image is made of
 	cache = orDefault(cache, "600")
-	b := k15.Build{K15: k15dir, Cert: cert, OwnCert: f.CertMode == "own", Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
+	b := k15.Build{Cert: cert, OwnCert: f.CertMode == "own", Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
 		Pack: k15.PackOptions{P80: p80, HSTS: hsts, Cache: cache, Headers: k15.Headers(headers), Compress: !f.NoCompress}}
 	s := slug(f.Name)
 	where := "on the address it gets by DHCP"
@@ -349,10 +339,10 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		return nil
 	}
 	// the steps of an ARM image (k15-arm's make PLAT=...: the system for it is built into this
-	// program, and the site goes behind it), and of its disk
+	// program, and the site goes behind it), and of its disk (x86's: below)
 	armSteps := func(b *k15.Build, plat string) []Step {
 		return []Step{
-			{Title: "Prepare " + b.Out, Func: func(j *Job) error { return b.Prepare(nil) }},
+			{Title: "Prepare " + b.Out, Func: func(j *Job) error { return b.Prepare() }},
 			{Title: "The certificate and the site (gen, pack)", Func: func(j *Job) error {
 				if err := b.ArmGen(j); err != nil {
 					return err
@@ -376,10 +366,10 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.what = b
 		j.Title = "Disk image for " + f.Name + " (x86-64)"
 		j.Steps = []Step{
-			{Title: "Check the k15 checkout, prepare " + b.Out, Func: func(j *Job) error { return b.Prepare(k15.ToolsX86Build) }},
+			{Title: "Prepare " + b.Out, Func: func(j *Job) error { return b.Prepare() }},
 			{Title: "The certificate (gen)", Func: func(j *Job) error { return b.Gen(j, b.Out) }},
 			{Title: "Pack the site (pack)", Func: func(j *Job) error { return b.PackSite(j, b.Out) }},
-			{Title: "Assemble the image (NASM, made, jcc)", Func: func(j *Job) error { return b.AssembleX86(j) }},
+			{Title: "The image: the x86 system, and behind it the chain, the key and the site (mkimage, made)", Func: func(j *Job) error { return b.ImageX86(j) }},
 			{Title: "Make the disk a BIOS or UEFI starts (mkdisk)", Func: func(j *Job) error { return b.DiskX86(j) }},
 			{Title: "What was made", Func: func(j *Job) error { return b.FinishX86(j) }},
 		}

@@ -8,7 +8,7 @@ import (
 )
 
 // MkDisk: k15's tools/mkdisk.py BOOT EFI OS OUT, the same bytes: a disk a BIOS boots and UEFI
-// firmware too. Its first sector is the boot sector, with a partition table of one partition,
+// firmware too, of a whole image alone (its descriptor says that it ends where it does). Its first sector is the boot sector, with a partition table of one partition,
 // a FAT16 file system with two files in it: os.bin, and EFI/BOOT/BOOTX64.EFI. Both are told
 // where the image goes, where it is entered and how long it is (mkdisk.py says how).
 func MkDisk(bootPath, efiPath, osPath, outPath string) error {
@@ -37,6 +37,9 @@ func MkDisk(bootPath, efiPath, osPath, outPath string) error {
 	}
 	if header != load || load < 0x100000 || load >= 0x101000 || entry < load || uint64(entry) >= uint64(load)+uint64(len(osbin)) {
 		return errors.New("mkdisk: where the image says it goes")
+	}
+	if desc := LocateX86(osbin); desc < 0 || binary.LittleEndian.Uint32(osbin[desc-sysIDLen+8:]) != load {
+		return errors.New("mkdisk: a whole image of a k15 system (tools/mkimage.py), whose descriptor says it ends where it does")
 	}
 	ceil := func(a, b int) int { return (a + b - 1) / b }
 	sectors := ceil(len(osbin), 512)

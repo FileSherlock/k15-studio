@@ -28,6 +28,11 @@ import (
 //go:embed systems
 var systems embed.FS
 
+func sha256hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
 // ArmSystem: the system for plat ("hz", "rpi4"), with an IPv4 address of its own or not
 // (DHCP), with IPv6 or not; its name (as k15-arm's make systems calls it) and bytes, which
 // must be what SHA256SUMS says
@@ -36,19 +41,8 @@ func ArmSystem(plat string, fixed, v6 bool) (string, []byte, error) {
 		return "", nil, fmt.Errorf("PLAT=%s?", plat)
 	}
 	name := plat + map[bool]string{true: "-fixed", false: "-dhcp"}[fixed] + map[bool]string{true: "-v6", false: ""}[v6]
-	b, err := systems.ReadFile("systems/" + name + ".bin")
-	if err != nil {
-		return "", nil, err
-	}
-	sums, err := systems.ReadFile("systems/SHA256SUMS")
-	if err != nil {
-		return "", nil, err
-	}
-	h := sha256.Sum256(b)
-	if !bytes.Contains(sums, []byte(hex.EncodeToString(h[:])+"  "+name+".bin\n")) {
-		return "", nil, fmt.Errorf("the system %s is not the one SHA256SUMS names", name)
-	}
-	return name, b, nil
+	b, err := builtIn("systems", name+".bin")
+	return name, b, err
 }
 
 // ArmSystems: how many systems are built in, every one of them what SHA256SUMS says
