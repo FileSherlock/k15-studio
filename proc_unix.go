@@ -4,11 +4,16 @@ package main
 
 import (
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"time"
 )
 
 func setUmask() { syscall.Umask(0o077) }
+
+// ignoreTTIN: a program in the background (./k15-studio &) that reads its terminal is stopped
+// by SIGTTIN; with that ignored, the read fails (EIO)
+func ignoreTTIN() { signal.Ignore(syscall.SIGTTIN) }
 
 // a command and whatever it starts are one process group, so that stopping it stops them all
 func prepare(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }

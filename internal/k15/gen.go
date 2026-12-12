@@ -17,9 +17,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Gen: k15's tools/gen.py OUT, the same files of an image's (its public part, the curve
@@ -387,7 +389,7 @@ func readKey(path string) (*ecdsa.PrivateKey, error) {
 	}
 	k, ok := key.(*ecdsa.PrivateKey)
 	if err != nil || !ok || k.Curve != elliptic.P256() {
-		return nil, errors.New("gen: cert/server.key must be an ECDSA P-256 key")
+		return nil, errors.New("server.key must be an ECDSA P-256 key (and have no passphrase)")
 	}
 	return k, nil
 }
@@ -448,6 +450,58 @@ type GenOptions struct {
 	SANs []string // SAN: further names for a certificate made here
 }
 
+// readIdentity: the key and the chain in a certificate folder, if a server can be what they say
+func readIdentity(dir string) (*ecdsa.PrivateKey, []*cert, error) {
+	key, err := readKey(filepath.Join(dir, "server.key"))
+	if err != nil {
+		return nil, nil, err
+	}
+	chain, err := readChain(filepath.Join(dir, "server.pem"))
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, err := x509.ParsePKIXPublicKey(chain[0].spki)
+	if p, ok := pub.(*ecdsa.PublicKey); err != nil || !ok || !p.Equal(&key.PublicKey) {
+		return nil, nil, errors.New("server.key does not match the first certificate in server.pem")
+	}
+	if chain[0].names == nil {
+		return nil, nil, errors.New("the certificate in server.pem has no subjectAltName")
+	}
+	return key, chain, nil
+}
+
+// CheckCert: a certificate folder of the user's, before a job starts with it: what Gen would
+// refuse it for (err), and what is wrong with it for these names but stops nothing
+func CheckCert(dir string, names []string) (warnings []string, err error) {
+	_, chain, err := readIdentity(dir)
+	if err != nil {
+		return nil, err
+	}
+	if ca := filepath.Join(dir, "ca.pem"); exists(ca) {
+		if _, err := readChain(ca); err != nil {
+			return nil, err
+		}
+	}
+	c, err := x509.ParseCertificate(chain[0].der)
+	if err != nil {
+		return nil, fmt.Errorf("the certificate in server.pem cannot be read: %v", err)
+	}
+	if no := lacks(c, names); len(no) > 0 {
+		warnings = append(warnings, fmt.Sprintf("The certificate is not for %s: browsers will refuse it there. It is for %s.",
+			strings.Join(no, ", "), orDefault(strings.Join(chain[0].names, ", "), "no name at all")))
+	}
+	if now := time.Now(); now.After(c.NotAfter) {
+		warnings = append(warnings, "The certificate has ended ("+enddate(c)+"): browsers will refuse it.")
+	} else if now.Before(c.NotBefore) {
+		warnings = append(warnings, "The certificate is not good before "+c.NotBefore.UTC().Format("Jan _2 15:04:05 2006 GMT")+".")
+	}
+	// (Windows says this of every file)
+	if fi, err := os.Stat(filepath.Join(dir, "server.key")); err == nil && runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+		warnings = append(warnings, "Others on this machine can read "+filepath.Join(dir, "server.key")+" (chmod go= takes that from them).")
+	}
+	return warnings, nil
+}
+
 // Gen writes gen.py's files into out. It says whether it made the identity.
 func Gen(out string, o GenOptions) (made bool, err error) {
 	keyPath, pemPath, caPath := filepath.Join(o.Cert, "server.key"), filepath.Join(o.Cert, "server.pem"), filepath.Join(o.Cert, "ca.pem")
@@ -461,17 +515,9 @@ func Gen(out string, o GenOptions) (made bool, err error) {
 		}
 		made = true
 	}
-	key, err := readKey(keyPath)
+	key, chain, err := readIdentity(o.Cert)
 	if err != nil {
 		return made, err
-	}
-	chain, err := readChain(pemPath)
-	if err != nil {
-		return made, err
-	}
-	pub, err := x509.ParsePKIXPublicKey(chain[0].spki)
-	if p, ok := pub.(*ecdsa.PublicKey); err != nil || !ok || !p.Equal(&key.PublicKey) {
-		return made, errors.New("gen: cert/server.key does not match the first certificate in cert/server.pem")
 	}
 
 	caPEM := []byte{}
@@ -488,9 +534,6 @@ func Gen(out string, o GenOptions) (made bool, err error) {
 	}
 	if err := put(filepath.Join(out, "ca.pem"), caPEM, false); err != nil {
 		return made, err
-	}
-	if chain[0].names == nil {
-		return made, errors.New("gen: the certificate has no subjectAltName")
 	}
 	first := ""
 	if len(chain[0].names) > 0 {

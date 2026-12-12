@@ -156,6 +156,8 @@ details[open] > summary { margin-bottom: 1rem; }
 .notice.error { background: var(--danger-soft); color: var(--danger); }
 .notice.ok { background: var(--ok-soft); color: var(--ok); }
 .notice.warn { background: var(--warn-soft); color: var(--warn); }
+.notice p { margin: 0; }
+.notice p + p { margin-top: .4rem; }
 
 /* a job */
 .job-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: .75rem; }
@@ -179,6 +181,7 @@ details[open] > summary { margin-bottom: 1rem; }
 .result p { margin: .2rem 0 .6rem; color: var(--muted); font-size: .92rem; }
 .result .row input { font-size: .92rem; }
 .result .saved { color: var(--ok); font-size: .9rem; margin-top: .4rem; word-break: break-all; }
+.result .saved.ask { color: var(--warn); }
 .result .saved button { margin-left: .5rem; padding: .2rem .6rem; font-size: .85rem; }
 .result a.open { font-weight: 600; font-size: 1.05rem; }
 .secret { color: var(--warn); font-size: .82rem; font-weight: 600; }

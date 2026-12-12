@@ -11,10 +11,13 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -46,10 +49,14 @@ func main() {
 		fatal(err)
 	}
 	st.host = ln.Addr().String()
-	st.linkToken = randHex(32)
-	link := "http://" + st.host + "/#t=" + st.linkToken
+	link := st.newLink()
 	fmt.Println("k15-studio is running. Its page (the link works once):")
 	fmt.Println("  " + link)
+	if isTerminal(os.Stdin) {
+		fmt.Println("For another link, to open it in another browser say, press Enter here.")
+		ignoreTTIN()
+		go st.linkOnEnter(os.Stdin, os.Stdout)
+	}
 	fmt.Println("Builds and certificates are kept in " + data + ". Stop with Ctrl-C.")
 	if !*noOpen {
 		go func() {
@@ -62,6 +69,44 @@ func main() {
 	go st.endOnSignal()
 	srv := &http.Server{Handler: st.handler(), ReadHeaderTimeout: 10 * time.Second}
 	fatal(srv.Serve(ln))
+}
+
+// newLink: a link that works once, in place of the one before if that was not used. The
+// session there is goes on until the new link is used.
+func (st *Studio) newLink() string {
+	t := randHex(32)
+	st.mu.Lock()
+	st.linkToken = t
+	st.mu.Unlock()
+	return "http://" + st.host + "/#t=" + t
+}
+
+// linkOnEnter: a new link for every line typed. Only who has the terminal can ask for one.
+func (st *Studio) linkOnEnter(in io.Reader, out io.Writer) {
+	r := bufio.NewReader(in)
+	for {
+		_, err := r.ReadString('\n')
+		if errors.Is(err, syscall.EIO) {
+			// (in the background, where a terminal gives nothing: until it is in front again)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		if err != nil {
+			return
+		}
+		fmt.Fprintln(out, "A new link (it works once; a page open elsewhere ends when it is used):")
+		fmt.Fprintln(out, "  "+st.newLink())
+	}
+}
+
+// isTerminal: somebody may type there (a terminal, and not /dev/null, is a character device)
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(fi, null)
 }
 
 // endOnSignal: Ctrl-C (or SIGTERM) stops what runs, as the page's Stop does, and waits for

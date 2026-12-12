@@ -145,6 +145,7 @@
             <option value="ready">The server is in its rescue system already</option>
             <option value="custom">Another host: my own commands</option>
           </select>
+          <p class="err" id="providerNote"></p>
           <p class="err" data-err="provider"></p>
         </div>
         <div class="grid2" data-show-provider="hetzner">
@@ -182,6 +183,7 @@
           <div class="field">
             <label for="rescue">Command that starts the server's rescue system <span class="opt">optional</span></label>
             <input id="rescue" name="rescue" type="text" class="mono" autocomplete="off" spellcheck="false">
+            <p class="help">These two commands are not kept for the next start: they may hold an API token.</p>
             <p class="err" data-err="rescue"></p>
           </div>
           <div class="field">
@@ -279,18 +281,21 @@
             <label><input type="radio" name="port80" value="page"> Serves the front page</label>
           </div>
         </div>
-        <div class="grid2">
-          <div class="field">
-            <label for="hsts">HSTS, in seconds <span class="opt">optional</span></label>
-            <input id="hsts" name="hsts" type="text" inputmode="numeric" placeholder="31536000" autocomplete="off">
-            <p class="help">Browsers then use only HTTPS for the site, for that long.</p>
-            <p class="err" data-err="hsts"></p>
+        <div class="field">
+          <label for="hsts">HSTS, in seconds <span class="opt">optional</span></label>
+          <input id="hsts" name="hsts" type="text" inputmode="numeric" class="short" placeholder="31536000" autocomplete="off">
+          <p class="help">Browsers then use only HTTPS for the site, for that long.</p>
+          <p class="err" data-err="hsts"></p>
+        </div>
+        <div class="field">
+          <span class="label">How long browsers may keep a file (Cache-Control)</span>
+          <div class="inline-choices">
+            <label><input type="radio" name="cacheMode" value="age"> Seconds:</label>
+            <input id="cache" name="cache" type="text" inputmode="numeric" class="short" placeholder="600" aria-label="Seconds" autocomplete="off">
+            <label><input type="radio" name="cacheMode" value="none"> Send no such header</label>
           </div>
-          <div class="field">
-            <label for="cache">Browsers may keep a file for, in seconds</label>
-            <input id="cache" name="cache" type="text" inputmode="numeric" placeholder="600" autocomplete="off">
-            <p class="err" data-err="cache"></p>
-          </div>
+          <p class="help">To send a Cache-Control of your own, choose no header here and write yours below.</p>
+          <p class="err" data-err="cache"></p>
         </div>
         <div class="field">
           <label for="headers">More headers on every file <span class="opt">one a line</span></label>
@@ -324,6 +329,7 @@
     </div>
     <ol class="steps" id="jobSteps"></ol>
     <div class="notice" id="jobState" hidden></div>
+    <div class="notice warn" id="jobNotes" hidden></div>
     <div id="results"></div>
     <details id="logBox" open>
       <summary>What the tools said</summary>
@@ -336,7 +342,7 @@
 <dialog id="setup">
   <form method="dialog" class="dialog-body" id="setupForm">
     <h2>Setup</h2>
-    <p class="help">Nothing is needed to make an image: k15's and k15-arm's systems are built into k15-studio, and it does their tools' work (packing, certificates, disks, publishing) itself. To reach a server it uses ssh.</p>
+    <p class="help">Nothing is needed to make an image: k15's and k15-arm's systems are built into k15-studio, and it does their tools' work (packing, certificates, disks, publishing) itself. To reach a server it uses ssh, and your host's own command to start the server's rescue system.</p>
     <table class="checks">
       <tbody id="checks"></tbody>
     </table>
@@ -357,6 +363,7 @@
       <button type="button" class="secondary" id="browseGo">Open</button>
     </div>
     <label class="check small"><input type="checkbox" id="browseHidden"> Show hidden</label>
+    <p class="err" id="browseError" role="status"></p>
     <ul class="entries" id="browseList"></ul>
     <div class="dialog-buttons">
       <button type="button" class="secondary" id="browseCancel">Cancel</button>

@@ -9,6 +9,8 @@ import (
 
 func setUmask() {}
 
+func ignoreTTIN() {}
+
 func prepare(cmd *exec.Cmd) {}
 
 func endGroup(cmd *exec.Cmd, grace time.Duration) {}

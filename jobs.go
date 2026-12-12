@@ -35,7 +35,8 @@ type Job struct {
 	ID      string
 	Title   string
 	Steps   []Step
-	Warning string // said before the job is stopped half way
+	Warning string   // said before the job is stopped half way
+	Notes   []string // what is wrong with what was asked for, though it can be done: the page shows them
 	results func() []Result
 	what    any // what it makes: a *k15.Build, *k15.Publish or *k15.HZ (for the tests)
 
@@ -113,6 +114,9 @@ func (j *Job) run() {
 		j.mu.Unlock()
 		close(j.done)
 	}()
+	for _, n := range j.Notes {
+		j.log("warning: " + n)
+	}
 	for i, s := range j.Steps {
 		j.mu.Lock()
 		if j.cancelled {
@@ -269,13 +273,14 @@ type jobView struct {
 	Next    int      `json:"next"`
 	Results []Result `json:"results"`
 	Warning string   `json:"warning,omitempty"`
+	Notes   []string `json:"notes,omitempty"`
 	Seconds int      `json:"seconds"`
 }
 
 func (j *Job) view(since int) jobView {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	v := jobView{ID: j.ID, Title: j.Title, State: j.state, Error: j.err, Step: j.step, Warning: j.Warning,
+	v := jobView{ID: j.ID, Title: j.Title, State: j.state, Error: j.err, Step: j.step, Warning: j.Warning, Notes: j.Notes,
 		Results: j.out, Next: j.base + len(j.lines)}
 	for _, s := range j.Steps {
 		v.Steps = append(v.Steps, s.Title)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -26,7 +27,8 @@ type Form struct {
 	IP6        string   `json:"ip6"`
 	Port80     string   `json:"port80"` // redirect, page
 	HSTS       string   `json:"hsts"`
-	Cache      string   `json:"cache"`
+	Cache      string   `json:"cache"`   // seconds; "" for 600
+	NoCache    bool     `json:"noCache"` // no Cache-Control header at all
 	Headers    []string `json:"headers"`
 	NoCompress bool     `json:"noCompress"`
 	CertMode   string   `json:"certMode"` // private, own
@@ -130,6 +132,26 @@ func cleanList(in []string) []string {
 	return out
 }
 
+// the program that starts a host's rescue system: it runs on this machine
+var providerTools = map[string]struct{ cmd, hint string }{
+	"hetzner": {"hcloud", "https://github.com/hetznercloud/cli"},
+	"linode":  {"linode-cli", "pipx install linode-cli (https://github.com/linode/linode-cli)"},
+}
+
+var lookPath = exec.LookPath // (a test sets it)
+
+// providerLacks: what a host needs on this machine and is not here ("": nothing)
+func providerLacks(provider string) string {
+	t, ok := providerTools[provider]
+	if !ok {
+		return ""
+	}
+	if _, err := lookPath(t.cmd); err != nil {
+		return "This needs the " + t.cmd + " command, which is not on this machine: " + t.hint
+	}
+	return ""
+}
+
 // plan checks a form and makes the job it asks for.
 func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	errs := formErrors{}
@@ -192,8 +214,10 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	if hsts != "" && !digits.MatchString(hsts) {
 		errs["hsts"] = "Seconds, or nothing."
 	}
-	cache := strings.TrimSpace(f.Cache)
-	if cache != "" && !digits.MatchString(cache) {
+	cache := orDefault(strings.TrimSpace(f.Cache), "600")
+	if f.NoCache {
+		cache = ""
+	} else if !digits.MatchString(cache) {
 		errs["cache"] = "Seconds, or nothing (600)."
 	}
 	var headers []string
@@ -212,6 +236,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 
 	// the certificate, where it is made here
 	cert := ""
+	var notes []string
 	needCert := f.Action == "build" || f.Action == "deploy"
 	if needCert {
 		switch f.CertMode {
@@ -219,6 +244,8 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			d, err := filepath.EvalSymlinks(absPath(f.CertDir))
 			if f.CertDir == "" || err != nil || !isFile(filepath.Join(d, "server.key")) || !isFile(filepath.Join(d, "server.pem")) {
 				errs["certDir"] = "A folder with server.key (ECDSA P-256) and server.pem (the chain)."
+			} else if notes, err = k15.CheckCert(d, append([]string{f.Name}, sans...)); err != nil {
+				errs["certDir"] = "This certificate cannot be used: " + err.Error() + "."
 			} else {
 				cert = d
 			}
@@ -242,6 +269,9 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	case f.Target == "x86" && f.Action == "publish":
 		if !validName(host) {
 			errs["host"] = "The server's IP address (or a name that points at it)."
+		}
+		if msg := providerLacks(f.Provider); msg != "" {
+			errs["provider"] = msg
 		}
 		switch f.Provider {
 		case "hetzner":
@@ -322,7 +352,6 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	}
 
 	// what every image is made of
-	cache = orDefault(cache, "600")
 	b := k15.Build{Cert: cert, OwnCert: f.CertMode == "own", Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
 		Pack: k15.PackOptions{P80: p80, HSTS: hsts, Cache: cache, Headers: k15.Headers(headers), Compress: !f.NoCompress}}
 	s := slug(f.Name)
@@ -359,6 +388,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	}
 
 	j := newJob()
+	j.Notes = notes
 	switch {
 	case f.Target == "x86" && f.Action == "build":
 		b := &b

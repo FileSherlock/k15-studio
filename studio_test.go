@@ -30,6 +30,10 @@ func testStudio(t *testing.T) (*Studio, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// (whether this machine has hcloud and linode-cli is not what is tested)
+	was := lookPath
+	lookPath = func(cmd string) (string, error) { return "/usr/bin/" + cmd, nil }
+	t.Cleanup(func() { lookPath = was })
 	return newStudio(data), site
 }
 
@@ -50,6 +54,7 @@ func TestPlanRefuses(t *testing.T) {
 		"headers": func(f *Form) { f.Headers = []string{"X-A: b;;X-C: d"} },
 		"site":    func(f *Form) { f.Site = "/no/such/folder" },
 		"certDir": func(f *Form) { f.CertMode, f.CertDir = "own", site },
+		"cache":   func(f *Form) { f.Cache = "10m" },
 		"action":  func(f *Form) { f.Action = "deploy" },
 		"host":    func(f *Form) { f.Action, f.Host, f.Provider = "publish", "a;b", "ready" },
 		"hcloudServer": func(f *Form) {

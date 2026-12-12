@@ -10,7 +10,8 @@ go build -o k15-studio .
 ./k15-studio
 ```
 
-Your browser opens a page served only on `127.0.0.1`. In it you choose what the site is for,
+Your browser opens a page served only on `127.0.0.1`. (Is it the wrong browser? Press Enter
+in the terminal, and open the new link it prints in the right one.) In it you choose what the site is for,
 pick its folder, give it a name, and press one button:
 
 | for | what it can do | what it does, in Go |
@@ -20,8 +21,13 @@ pick its folder, give it a name, and press one button:
 | a Raspberry Pi 4 | make an SD card image for Raspberry Pi Imager ("Use custom") | k15-arm's `make PLAT=rpi4` (the same), and the card itself |
 
 What it does is shown as it runs. A finished image is saved where you say, readable by you
-only. For publishing, the page knows how Hetzner Cloud and Linode start their rescue
-systems (`docs/server.md` in k15), and takes your own commands for other hosts. Ctrl-C (or
+only; where an older one of that name is, the page asks whether to replace it or keep both.
+For publishing, the page knows how Hetzner Cloud and Linode start their rescue
+systems (`docs/server.md` in k15; with `hcloud` and `linode-cli`, which must be on this
+machine), and takes your own commands for other hosts. What would not work is said before
+anything starts: a missing command, or a certificate of your own whose key is not ECDSA P-256 or
+not the certificate's. A certificate that is for other names, or has ended, is used, and the
+page says so. Ctrl-C (or
 Stop) ends a job as it is: what it started is stopped too (SIGTERM, then SIGKILL after
 five seconds), and a publish's key is removed from `/dev/shm`. A second Ctrl-C ends the
 program at once.
@@ -44,7 +50,8 @@ done here in Go (`internal/k15`): k15's Makefile, the Python of `tools/` (`gen.p
 k15-arm's `efidisk.py` and `hz.sh`.
 
 So no Python, `make`, NASM, `openssl` or `curl` is needed. What it still runs is `ssh`, to
-reach a server: the system's own. Setup in the page says whether it is there.
+reach a server: the system's own; and to publish, your host's command (`hcloud` or
+`linode-cli`). Setup in the page says whether they are there.
 
 ### The same bytes as k15's tools
 The port makes what k15's tools make, byte for byte:
@@ -110,7 +117,8 @@ a site under another machine's `/etc/mime.types`.
 `~/.local/share/k15-studio`, readable by you only: `builds/` (an image and what made it, one
 folder per system and name), `certs/` (the private certificates made here, used again for
 the same names, so a CA you have trusted stays good), `firmware/` (the Pi's),
-`settings.json` and `form.json` (what the form said last). A site is packed anew for
+`settings.json` and `form.json` (what the form said last, but for the commands of your own for
+another host: they may hold an API token). A site is packed anew for
 every build. A certificate folder of your own is read and nothing more: nothing in it is
 made, moved or changed (if its key is readable by others, the log says so). A publish keeps nothing here: its key and certificate live at the end of the
 server's disk, and while it runs they are in a folder in `/dev/shm` that is removed after.
@@ -128,7 +136,8 @@ byte for byte. k15 has not yet run on a real Pi 4.
 It can reach private keys, so: it is served on `127.0.0.1` only, to requests that name that
 address (not a name a DNS rebinding points there). The link the program opens (and
 prints) holds a token that works once: the page trades it for a session, and every call
-must carry that session in a header. Calls that change something are JSON, from the page's
+must carry that session in a header. Enter in the terminal prints a new link; using it ends
+the session before, so there is one at a time. Calls that change something are JSON, from the page's
 own origin. The page loads nothing from elsewhere (CSP). The program starts commands with
 their arguments as a list, not through a shell, and checks every name, address and number
 first. (A rescue command you type for another host is a shell command, and is run as one, as k15
@@ -137,8 +146,10 @@ does. What goes to a server over ssh is k15's own commands, with only checked na
 ### Tests
 `go test ./...`:
 
-- what the form refuses, and the job each choice makes;
-- the session and its checks;
+- what the form refuses (a certificate or a host's command among it), and the job each
+  choice makes;
+- the session and its checks, the new link Enter makes, and what is kept of the form;
+- saving: a folder to make, a file there already;
 - the SD card image, read back through its FAT (and by `fsck.fat` if dosfstools is there);
 - the built-in systems against their sums, and what Setup checks;
 - with the checkouts beside this one, and Python with `cryptography` for the comparisons

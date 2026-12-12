@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -56,6 +57,12 @@ func (st *Studio) settingsPath() string { return filepath.Join(st.data, "setting
 func (st *Studio) loadSettings() {
 	if b, err := os.ReadFile(st.settingsPath()); err == nil {
 		json.Unmarshal(b, &st.settings)
+	}
+	// (a form kept by a version before this one may hold commands: gone with the first start)
+	if b, err := os.ReadFile(st.formPath()); err == nil {
+		if clean := readForm(b); !bytes.Equal(b, clean) {
+			os.WriteFile(st.formPath(), clean, 0o600)
+		}
 	}
 }
 
@@ -159,7 +166,7 @@ func (st *Studio) apiSession(w http.ResponseWriter, r *http.Request) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.linkToken == "" || subtle.ConstantTimeCompare([]byte(in.Token), []byte(st.linkToken)) != 1 {
-		fail(w, http.StatusForbidden, "This link does not work (any more): each link works once. Restart k15-studio for a new one.")
+		fail(w, http.StatusForbidden, "This link does not work any more: each link works once. Press Enter in the terminal k15-studio runs in, and open the new link it prints.")
 		return
 	}
 	st.linkToken = ""
@@ -168,11 +175,12 @@ func (st *Studio) apiSession(w http.ResponseWriter, r *http.Request) {
 }
 
 type Check struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail"`
-	Hint   string `json:"hint,omitempty"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	OK       bool   `json:"ok"`
+	Optional bool   `json:"optional,omitempty"` // only some hosts need it
+	Detail   string `json:"detail"`
+	Hint     string `json:"hint,omitempty"`
 }
 
 // what each thing to do needs
@@ -215,10 +223,16 @@ func (st *Studio) checks() []Check {
 		add(id, cmd, true, detail, "")
 	}
 	tool("ssh", "ssh", "sudo apt install openssh-client")
-	if p, err := exec.LookPath("hcloud"); err == nil {
-		add("hcloud", "hcloud (optional)", true, p, "")
-	} else {
-		add("hcloud", "hcloud (optional)", false, "not found", "for Hetzner Cloud: https://github.com/hetznercloud/cli")
+	// (their id is the host's, as the form names it)
+	for _, h := range []struct{ id, name string }{{"hetzner", "Hetzner Cloud"}, {"linode", "Linode"}} {
+		t := providerTools[h.id]
+		ck := Check{ID: h.id, Label: t.cmd + " (to publish to " + h.name + ")", Optional: true}
+		if p, err := lookPath(t.cmd); err == nil {
+			ck.OK, ck.Detail = true, p
+		} else {
+			ck.Detail, ck.Hint = "not found", t.hint
+		}
+		c = append(c, ck)
 	}
 	return c
 }
@@ -275,8 +289,8 @@ func (st *Studio) apiState(w http.ResponseWriter, r *http.Request) {
 	}
 	st.mu.Unlock()
 	var form json.RawMessage
-	if b, err := os.ReadFile(filepath.Join(st.data, "form.json")); err == nil && json.Valid(b) {
-		form = b
+	if b, err := os.ReadFile(st.formPath()); err == nil {
+		form = readForm(b)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": set, "data": st.data, "form": form, "home": home, "saveDir": st.saveDir(),
@@ -285,20 +299,20 @@ func (st *Studio) apiState(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// apiForm keeps what the form last said (no secret is in it), for the next start: the page's
-// own storage is lost with the port, which is new every time
+// apiForm keeps what the form last said (but what may hold a secret: see readForm), for the
+// next start: the page's own storage is lost with the port, which is new every time
 func (st *Studio) apiForm(w http.ResponseWriter, r *http.Request) {
-	var v map[string]any
-	if err := readJSON(r, &v); err != nil {
+	in, err := io.ReadAll(r.Body)
+	if err != nil || !json.Valid(in) {
 		fail(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	b, _ := json.Marshal(v)
+	b := readForm(in)
 	if len(b) > 64<<10 {
 		fail(w, http.StatusRequestEntityTooLarge, "too much")
 		return
 	}
-	if err := os.WriteFile(filepath.Join(st.data, "form.json"), b, 0o600); err != nil {
+	if err := os.WriteFile(st.formPath(), b, 0o600); err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -313,12 +327,20 @@ func (st *Studio) apiBrowse(w http.ResponseWriter, r *http.Request) {
 		p, _ = os.UserHomeDir()
 	}
 	p = absPath(p)
+	note := ""
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		note = p + " is not there: this is the nearest folder above it."
+	}
 	for !isDir(p) && filepath.Dir(p) != p {
 		p = filepath.Dir(p)
 	}
 	ents, err := os.ReadDir(p)
+	if errors.Is(err, fs.ErrPermission) {
+		fail(w, http.StatusForbidden, "You may not look into "+p+" (permission denied).")
+		return
+	}
 	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
+		fail(w, http.StatusBadRequest, p+" cannot be read: "+err.Error())
 		return
 	}
 	type entry struct {
@@ -352,7 +374,7 @@ func (st *Studio) apiBrowse(w http.ResponseWriter, r *http.Request) {
 	if parent == p {
 		parent = ""
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": p, "parent": parent, "entries": out})
+	writeJSON(w, http.StatusOK, map[string]any{"path": p, "parent": parent, "entries": out, "note": note})
 }
 
 // apiSite: what a folder would make: how many files, how large, an index.html, a 404.html
@@ -450,7 +472,7 @@ func (st *Studio) apiRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.Check {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "title": j.Title})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "title": j.Title, "notes": j.Notes})
 		return
 	}
 	st.mu.Lock()
@@ -532,13 +554,16 @@ func (st *Studio) apiClose(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// apiSave copies one of a job's files into a folder, for its owner's eyes only, under a
-// name nothing there has yet.
+// apiSave copies one of a job's files into a folder, for its owner's eyes only. Where the
+// folder is not there, or has a file of that name (an older image: the wrong one is soon on
+// the card), nothing is done and the answer says what to ask: "create" or "replace".
 func (st *Studio) apiSave(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Job    string `json:"job"`
 		Result int    `json:"result"`
 		Dir    string `json:"dir"`
+		Create bool   `json:"create"` // make the folder if it is not there
+		Exists string `json:"exists"` // what to do with a file of that name: replace, keep (a new name), or ask
 	}
 	if err := readJSON(r, &in); err != nil {
 		fail(w, http.StatusBadRequest, "bad request")
@@ -561,11 +586,38 @@ func (st *Studio) apiSave(w http.ResponseWriter, r *http.Request) {
 	if dir == "" {
 		dir = st.saveDir()
 	}
-	if !isDir(dir) {
-		fail(w, http.StatusBadRequest, "That folder is not there.")
+	ask := func(what, path, msg string) {
+		writeJSON(w, http.StatusConflict, map[string]string{"ask": what, "path": path, "error": msg})
+	}
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		fail(w, http.StatusBadRequest, dir+" is a file, not a folder.")
+		return
+	} else if errors.Is(err, fs.ErrNotExist) && !in.Create {
+		ask("create", dir, "There is no folder "+dir+".")
+		return
+	} else if errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			fail(w, http.StatusBadRequest, "The folder could not be made: "+err.Error())
+			return
+		}
+	} else if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	dst, err := copyNew(res.path, dir, res.Name)
+	dst := filepath.Join(dir, res.Name)
+	var err error
+	switch fi, serr := os.Lstat(dst); {
+	case serr == nil && in.Exists == "replace" && !fi.Mode().IsRegular():
+		fail(w, http.StatusBadRequest, dst+" is not a plain file: it is left as it is.")
+		return
+	case serr == nil && in.Exists == "replace":
+		err = copyOver(res.path, dst)
+	case serr == nil && in.Exists != "keep":
+		ask("replace", dst, res.Name+" is in that folder already, from "+fi.ModTime().Format("2 January 2006, 15:04")+".")
+		return
+	default:
+		dst, err = copyNew(res.path, dir, res.Name)
+	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
@@ -577,9 +629,34 @@ func (st *Studio) apiSave(w http.ResponseWriter, r *http.Request) {
 		st.saveSettings()
 	}
 	st.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]string{"path": dst})
+	writeJSON(w, http.StatusOK, map[string]string{"path": dst, "dir": dir})
 }
 
+// copyOver puts a copy of src in the place of dst, whole or not at all
+func copyOver(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".k15-studio-*.part") // (0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(tmp, in)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), dst)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
+}
+
+// copyNew puts a copy of src into dir, under a name nothing there has yet
 func copyNew(src, dir, name string) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {

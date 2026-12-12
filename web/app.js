@@ -5,6 +5,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const SESSION = "k15studio.session";
+const NEWLINK = "Press Enter in the terminal it runs in, and open the new link it prints (each link works once).";
 
 let session = localStorage.getItem(SESSION);
 let state = null;      // what /api/state said
@@ -27,7 +28,7 @@ async function api(method, path, body, signal) {
   let data = {};
   try { data = await r.json(); } catch (_) { /* not JSON */ }
   if (r.status === 401) {
-    showFatal("This page has no session with k15-studio (it was restarted, or this is another browser). Open the link it printed in the terminal; each link works once.");
+    showFatal("This page has no session with k15-studio: it was restarted, or its page was opened elsewhere. " + NEWLINK);
     throw new Error("no session");
   }
   return { ok: r.ok, status: r.status, data };
@@ -36,7 +37,7 @@ async function api(method, path, body, signal) {
 async function startSession() {
   const m = location.hash.match(/[#&]t=([0-9a-f]+)/);
   if (!m) return;
-  history.replaceState(null, "", "/");
+  // (the link stays in the address bar until it has worked: a reload then tries it again)
   const r = await fetch("/api/session", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: m[1] }),
   });
@@ -44,10 +45,14 @@ async function startSession() {
   if (r.ok && data.session) {
     session = data.session;
     localStorage.setItem(SESSION, session);
+    history.replaceState(null, "", "/");
   } else if (!session) {
-    throw new Error(data.error || "The link did not work.");
+    throw new Error(data.error || "The link did not work. " + NEWLINK);
   }
 }
+
+// a new link opened in this very tab changes only what is behind the "#": no reload by itself
+window.addEventListener("hashchange", () => { if (/[#&]t=/.test(location.hash)) location.reload(); });
 
 function showFatal(msg) {
   const f = $("#fatal");
@@ -75,7 +80,7 @@ const defaults = {
   host: "", provider: "hetzner", hcloudServer: "", hcloudKey: "", linodeId: "", linodeHelper: "", linodeK15: "",
   rescue: "", boot: "", disk: "", first: false, email: "", staging: false, sshKey: "",
   certMode: "private", certDir: "", firmware: "download", firmwareDir: "",
-  port80: "redirect", hsts: "", cache: "", headers: "", compress: true,
+  port80: "redirect", hsts: "", cacheMode: "age", cache: "", headers: "", compress: true,
   actionFor: {},
 };
 
@@ -119,14 +124,17 @@ function pickAction(target, actionFor) {
   $$('input[name="action"]', form).forEach(r => { r.checked = false; });
   if (!target || target === "rpi4") return;
   const want = (actionFor || {})[target] || (target === "x86" ? "publish" : "deploy");
-  const r = $(`input[name="action"][data-for="${target}"][value="${want}"]`, form);
+  const r = $$('input[name="action"]', form).find(r => r.dataset.for === target && r.value === want);
   if (r) r.checked = true;
 }
 
 function remember() {
   formMem = readForm();
+  // (the commands stay in this page: people put API tokens into them. The program would not
+  // keep them either)
+  const { rescue, boot, ...kept } = formMem;
   clearTimeout(formTimer);
-  formTimer = setTimeout(() => api("POST", "/api/form", formMem).catch(() => {}), 500);
+  formTimer = setTimeout(() => api("POST", "/api/form", kept).catch(() => {}), 500);
 }
 
 // what is shown follows what is chosen
@@ -166,6 +174,9 @@ function update() {
   }[`${target}/${action}`];
   const go = $("#goBtn");
   go.textContent = label || "Go";
+  const tool = state && state.checks.find(c => c.id === ctx.provider);
+  const said = $('.err[data-err="provider"]').textContent; // (by the program, when asked to start)
+  $("#providerNote").textContent = tool && !tool.ok && !said ? `Not found on this machine: ${tool.label}. ${tool.hint || ""}` : "";
   const missing = state ? (state.missing[`${target}/${action}`] || []) : [];
   const names = missing.map(id => checkLabel(id));
   $("#needsMsg").textContent = missing.length ? "Missing on this machine: " + names.join(", ") + " (see Setup)." : "";
@@ -195,6 +206,8 @@ function showErrors(errs, root = document) {
     }
     const e = $(`.err[data-err="${k}"]`, root);
     if (e) e.textContent = msg;
+    const folded = e && e.closest("details");
+    if (folded) folded.open = true;
     const input = root.querySelector(`[name="${k}"], #${CSS.escape(k)}`);
     if (input && input.classList) input.classList.add("bad");
     first = first || e;
@@ -217,6 +230,7 @@ function formBody() {
     port80: v.port80,
     hsts: v.hsts.trim(),
     cache: v.cache.trim(),
+    noCache: v.cacheMode === "none",
     headers: [v.headers],
     noCompress: !v.compress,
     certMode: v.certMode,
@@ -242,13 +256,14 @@ function formBody() {
 
 form.addEventListener("change", e => {
   if (e.target.name === "target") pickAction(e.target.value, saved().actionFor);
-  if (e.target.name === "ip") setRadio("fixed", "1");
+  if (e.target.name === "provider") $('.err[data-err="provider"]').textContent = "";
   update();
   remember();
   if (e.target.name === "site") siteInfo();
 });
 form.addEventListener("input", e => {
   if (e.target.name === "ip" && e.target.value) setRadio("fixed", "1");
+  if (e.target.name === "cache" && e.target.value) setRadio("cacheMode", "age");
   remember();
 });
 
@@ -270,7 +285,8 @@ form.addEventListener("submit", async e => {
       const what = body.action === "publish"
         ? `Publish ${body.name} on ${body.host}?\n\nThe server's whole disk is written over, and the server is without a site for a minute or two.`
         : `Start k15 on ${body.host}?\n\nIt replaces the running Debian until the server is reset.`;
-      if (!confirm(what)) return;
+      const notes = (c.data.notes || []).map(n => "\n\nNote: " + n).join("");
+      if (!confirm(what + notes)) return;
     }
     const r = await api("POST", "/api/run", body);
     if (r.ok) {
@@ -332,6 +348,7 @@ function showJob(id) {
   $("#log").textContent = "";
   $("#results").textContent = "";
   $("#jobState").hidden = true;
+  $("#jobNotes").hidden = true;
   $("#stopBtn").hidden = false;
   $("#backBtn").hidden = true;
   $("#logBox").open = true;
@@ -377,6 +394,14 @@ async function poll() {
     if (atEnd) log.scrollTop = log.scrollHeight;
   }
   since = j.next;
+
+  const notes = $("#jobNotes");
+  notes.hidden = !(j.notes && j.notes.length);
+  notes.replaceChildren(...(j.notes || []).map(n => {
+    const p = document.createElement("p");
+    p.textContent = n;
+    return p;
+  }));
 
   if (j.state === "running") {
     polling = setTimeout(poll, 600);
@@ -451,29 +476,59 @@ function showResults(j) {
       btn.type = "button";
       btn.className = "primary";
       btn.textContent = "Save " + res.name;
+      const look = document.createElement("button");
+      look.type = "button";
+      look.className = "secondary";
+      look.textContent = "Browse…";
+      look.addEventListener("click", () => openBrowser(dir, false));
       const out = document.createElement("div");
       out.className = "saved";
-      btn.addEventListener("click", async () => {
+      const offer = (label, does) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "secondary";
+        b.textContent = label;
+        b.addEventListener("click", does);
+        out.append(b);
+      };
+      const save = async (how = {}) => {
         btn.disabled = true;
         out.className = "saved";
         out.textContent = "Saving…";
-        const r = await api("POST", "/api/save", { job: j.id, result: res.id, dir: dir.value });
+        let r;
+        try {
+          r = await api("POST", "/api/save", { job: j.id, result: res.id, dir: how.dir ?? dir.value, ...how });
+        } catch (_) {
+          r = { ok: false, data: {} };
+        }
         btn.disabled = false;
-        if (!r.ok) {
-          out.className = "err";
-          out.textContent = r.data.error || "It could not be saved.";
+        if (r.ok) {
+          const name = r.data.path.split(/[\\/]/).pop();
+          out.textContent = (how.exists === "replace" ? "Replaced: " : name !== res.name ? "Saved beside the older one, as " : "Saved: ") + r.data.path;
+          offer("Show in folder", () => api("POST", "/api/reveal", { path: r.data.path }));
+          if (state) {
+            // (the other files' folder too, where none was chosen for them)
+            for (const el of $$("#results .row input")) if (el.value === state.saveDir) el.value = r.data.dir;
+            state.saveDir = r.data.dir;
+          }
           return;
         }
-        out.textContent = "Saved: " + r.data.path;
-        const show = document.createElement("button");
-        show.type = "button";
-        show.className = "secondary";
-        show.textContent = "Show in folder";
-        show.addEventListener("click", () => api("POST", "/api/reveal", { path: r.data.path }));
-        out.append(show);
-        if (state) state.saveDir = dir.value;
-      });
-      row.append(lab, dir, btn);
+        out.textContent = r.data.error || "It could not be saved.";
+        if (r.data.ask === "create") {
+          out.className = "saved ask";
+          offer("Make it and save", () => save({ ...how, dir: r.data.path, create: true }));
+        } else if (r.data.ask === "replace") {
+          out.className = "saved ask";
+          offer("Replace it", () => save({ ...how, exists: "replace" }));
+          offer("Keep both", () => save({ ...how, exists: "keep" }));
+        } else {
+          out.className = "err";
+        }
+      };
+      btn.addEventListener("click", () => save());
+      // (what was asked was about the folder named then)
+      dir.addEventListener("input", () => { out.textContent = ""; });
+      row.append(lab, dir, look, btn);
       div.append(row, out);
     }
     box.append(div);
@@ -512,7 +567,7 @@ function renderState() {
     for (const [k, list] of Object.entries(state.missing)) if (k.startsWith(t + "/")) list.forEach(x => all.add(x));
     el.textContent = all.size ? "Needs: " + [...all].map(checkLabel).join(", ") : "";
   }
-  const bad = state.checks.some(c => !c.ok && c.id !== "hcloud");
+  const bad = state.checks.some(c => !c.ok && !c.optional);
   $("#setupBadge").hidden = !bad;
   update();
 }
@@ -523,8 +578,8 @@ function renderChecks() {
   for (const c of state.checks) {
     const tr = document.createElement("tr");
     const a = document.createElement("td");
-    a.textContent = c.ok ? "✓" : "✕";
-    a.className = c.ok ? "yes" : "no";
+    a.textContent = c.ok ? "✓" : c.optional ? "–" : "✕";
+    a.className = c.ok ? "yes" : c.optional ? "" : "no";
     const b = document.createElement("td");
     b.textContent = c.label;
     const d = document.createElement("td");
@@ -553,15 +608,23 @@ $("#setupCancel").addEventListener("click", () => $("#setup").close());
 
 // ---- picking a folder or a file ------------------------------------------------------
 
-let browseFor = null;
+let browseFor = null;   // the input that gets what is picked
 let browseFiles = false;
-let browseAt = "";
+let browseAt = "";      // the folder shown ("": none yet)
 
+// browse shows a folder; one that cannot be read is said to be so, and what was shown stays
 async function browse(path) {
   const r = await api("GET", `/api/browse?path=${encodeURIComponent(path)}&hidden=${$("#browseHidden").checked ? 1 : 0}&files=${browseFiles ? 1 : 0}`);
-  if (!r.ok) return;
+  const err = $("#browseError");
+  if (!r.ok) {
+    err.textContent = r.data.error || "That folder cannot be shown.";
+    if (browseAt) $("#browsePath").value = browseAt;
+    return false;
+  }
   const d = r.data;
+  err.textContent = d.note || "";
   browseAt = d.path;
+  $("#browsePick").disabled = false;
   $("#browsePath").value = d.path;
   $("#browseUp").disabled = !d.parent;
   $("#browseUp").dataset.path = d.parent || "";
@@ -590,26 +653,35 @@ async function browse(path) {
     li.addEventListener("keydown", ev => { if (ev.key === "Enter") open(); });
     ul.append(li);
   }
+  return true;
 }
 
 function pick(path) {
-  const input = document.getElementById(browseFor);
-  input.value = path;
-  input.dispatchEvent(new Event("change", { bubbles: true }));
+  browseFor.value = path;
+  browseFor.dispatchEvent(new Event("input", { bubbles: true }));
+  browseFor.dispatchEvent(new Event("change", { bubbles: true }));
   $("#browser").close();
 }
 
+async function openBrowser(input, files) {
+  browseFor = input;
+  browseFiles = files;
+  browseAt = "";
+  $("#browseTitle").textContent = files ? "Choose a file" : "Choose a folder";
+  $("#browsePick").hidden = files;
+  $("#browsePick").disabled = true;
+  $("#browseHidden").checked = files;
+  $("#browseList").textContent = "";
+  $("#browseError").textContent = "";
+  $("#browser").showModal();
+  if (await browse(input.value.trim())) return;
+  // (what is named cannot be read: home, and what was wrong still said)
+  const why = $("#browseError").textContent;
+  if (await browse("")) $("#browseError").textContent = why;
+}
+
 for (const b of $$("[data-browse]")) {
-  b.addEventListener("click", () => {
-    browseFor = b.dataset.browse;
-    browseFiles = b.dataset.files === "1";
-    $("#browseTitle").textContent = browseFiles ? "Choose a file" : "Choose a folder";
-    $("#browsePick").hidden = browseFiles;
-    $("#browseHidden").checked = browseFiles;
-    const cur = document.getElementById(browseFor).value.trim();
-    $("#browser").showModal();
-    browse(browseFiles && cur ? cur.replace(/\/[^/]*$/, "") : cur);
-  });
+  b.addEventListener("click", () => openBrowser(document.getElementById(b.dataset.browse), b.dataset.files === "1"));
 }
 $("#browseUp").addEventListener("click", () => browse($("#browseUp").dataset.path));
 $("#browseGo").addEventListener("click", () => browse($("#browsePath").value));
@@ -628,7 +700,7 @@ $("#browsePick").addEventListener("click", () => pick(browseAt));
     return;
   }
   if (!session) {
-    showFatal("Open the link k15-studio printed in the terminal; each link works once.");
+    showFatal("This page opens with a link from k15-studio. " + NEWLINK);
     return;
   }
   try {
@@ -642,7 +714,6 @@ $("#browsePick").addEventListener("click", () => pick(browseAt));
   fillForm(saved());
   form.hidden = false;
   renderState();
-  if (state.checks.some(c => !c.ok && (c.id === "x86sys" || c.id === "armsys"))) $("#setupBadge").hidden = false;
   if ($("#site").value) siteInfo();
   if (state.job) showJob(state.job);
 })();
