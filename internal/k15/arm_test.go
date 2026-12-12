@@ -372,6 +372,7 @@ func TestVerifyAgainstPython(t *testing.T) {
 			t.Fatal(err)
 		}
 		at := len(sys)
+		sid, _ := sysID(sys)
 		cases := map[string][]byte{"good": img, "the system itself": sys, "the system and 100 bytes": img[:at+100],
 			"one byte short": img[:len(img)-1], "one byte more": append(append([]byte(nil), img...), 0)}
 		poke := func(n string, off int, v uint32, size int) {
@@ -399,6 +400,7 @@ func TestVerifyAgainstPython(t *testing.T) {
 		poke("IP6 set", at+field["IP6"], 0x0db80120, 4)
 		poke("a zero not 0", at+dKey-1, 1, 1)
 		poke("the key", at+dKey, uint32(img[at+dKey])^1, 1)
+		refused := tamper(t, cases, img, at, sid.Robase)
 		poke("EECERT", at+dEECERT, 9, 1)
 		poke("a code byte", 0x200, uint32(img[0x200])^1, 1)
 		poke("the PE header", 0x40, uint32(img[0x40])^1, 1)
@@ -409,8 +411,15 @@ func TestVerifyAgainstPython(t *testing.T) {
 				t.Errorf("%s, %s:\n VerifyImage: %v\n      python: %s", name, what, err, msg)
 			}
 		}
-		if _, _, err := VerifyImage(sys, cases["the key"]); err != nil {
-			t.Errorf("%s: another key: %v", name, err)
+		for _, what := range refused {
+			if _, _, err := VerifyImage(sys, cases[what]); err == nil {
+				t.Errorf("%s, %s: VerifyImage takes it", name, what)
+			}
+		}
+		for _, what := range []string{"good", "no key"} {
+			if _, _, err := VerifyImage(sys, cases[what]); err != nil {
+				t.Errorf("%s, %s: VerifyImage %v", name, what, err)
+			}
 		}
 	}
 }

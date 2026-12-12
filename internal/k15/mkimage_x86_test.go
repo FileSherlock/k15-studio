@@ -301,6 +301,7 @@ func TestVerifyX86AgainstPython(t *testing.T) {
 		poke("OURIP set", at+field["OURIP"], 0x0100000a, 4)
 		poke("a zero not 0", at+descLen+1, 1, 1)
 		poke("the key", at+dKey, uint32(img[at+dKey])^1, 1)
+		refused := tamper(t, cases, img, at, at)
 		poke("EECERT", at+dEECERT, 9, 1)
 		poke("a code byte", 0x200, uint32(img[0x200])^1, 1)
 		poke("the SYSID", at-3, uint32(img[at-3])^1, 1)
@@ -326,8 +327,15 @@ func TestVerifyX86AgainstPython(t *testing.T) {
 				}
 			}
 		}
-		if _, _, err := VerifyImageX86(sys, cases["the key"]); err != nil {
-			t.Errorf("%s: another key: %v", name, err)
+		for _, what := range refused {
+			if _, _, err := VerifyImageX86(sys, cases[what]); err == nil {
+				t.Errorf("%s, %s: VerifyImageX86 takes it", name, what)
+			}
+		}
+		for _, what := range []string{"good", "no key"} {
+			if _, _, err := VerifyImageX86(sys, cases[what]); err != nil {
+				t.Errorf("%s, %s: VerifyImageX86 %v", name, what, err)
+			}
 		}
 		if LocateX86(cases["ROLAST + 8"]) != -1 || LocateX86(sys) != -1 || LocateX86(img[:100]) != -1 {
 			t.Errorf("%s: a system located in what is no whole image", name)

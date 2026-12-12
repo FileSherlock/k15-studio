@@ -63,10 +63,21 @@ func builtIn(dir, file string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.Contains(sums, []byte(sha256hex(b)+"  "+file+"\n")) {
+	if !summed(sums, b, file) {
 		return nil, fmt.Errorf("the system %s is not the one SHA256SUMS names", strings.TrimSuffix(file, ".bin"))
 	}
 	return b, nil
+}
+
+// summed: whether sums (sha256sum's lines) has b's as file's. (A checkout made by git for
+// Windows may have CRLF there, one from before .gitattributes said LF: the same sums.)
+func summed(sums, b []byte, file string) bool {
+	for l := range strings.Lines(string(sums)) {
+		if strings.TrimRight(l, "\r\n") == sha256hex(b)+"  "+file {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -253,8 +264,8 @@ func MkImageX86(system []byte, gen, ip, ip6 string) ([]byte, error) {
 	img = append(img, system...)
 	img = append(img, d.bytes()...)
 	img = append(append(append(img, key...), eecert...), site...)
-	if _, _, err := VerifyImageX86(system, img); err != nil { // (what verify would say of it: nothing)
-		return fail("the image would not pass `verify`: %v", err)
+	if bad := checkImageX86(sid.Flags, sid.Load, at, img); len(bad) > 0 { // (what verify would say of it: nothing)
+		return fail("the image would not pass `verify`: %s", strings.Join(bad, "; "))
 	}
 	return img, nil
 }
@@ -264,17 +275,67 @@ func readX86Descriptor(img []byte, at int) X86Descriptor {
 	return X86Descriptor{Descriptor: d, LOW: binary.LittleEndian.Uint32(img[at+76:])}
 }
 
-// x86Whole: that the image whose system ends at at ends where its descriptor says, and that
-// what the descriptor says of memory is what an image of its length needs
-func x86Whole(img []byte, at int, load uint32) bool {
-	d := readX86Descriptor(img, at)
-	low, bssoff := x86Memory(load, int64(len(img)))
-	return int64(d.ROLAST) == int64(len(img)-1-at) && int64(d.SiteOff) == dEECERT+int64(d.EECERTLen) &&
-		int64(at)+int64(d.SiteOff)+int64(d.SiteLen) == int64(len(img)) && int64(d.LOW) == low && int64(d.BSSOFF) == bssoff
+// checkImageX86: what is wrong with the image's own part (img from at, DESC, on) for a system
+// with these flags, loaded at load; nothing if it is what MkImageX86 makes of some chain,
+// key, site and addresses (mkimage.py's check)
+func checkImageX86(flags byte, load uint32, at int, img []byte) []string {
+	if len(img) < at+dEECERT {
+		return []string{"it ends before its descriptor and key do"}
+	}
+	d, total := readX86Descriptor(img, at), int64(len(img))
+	var bad []string
+	add := func(f string, a ...any) []string { bad = append(bad, fmt.Sprintf(f, a...)); return bad }
+	if !bytes.Equal(img[at+descLen:at+76], make([]byte, 3)) {
+		add("the descriptor's zeros are not zeros")
+	}
+	// what memory looks like: where the image ends
+	if low, bssoff := x86Memory(load, total); int64(d.ROLAST) != total-1-int64(at) || int64(d.LOW) != low || int64(d.BSSOFF) != bssoff {
+		add("ROLAST, LOW, BSSOFF: not where the image ends")
+	} else if low > x86LowMax {
+		add("the image ends %d MiB beyond 2 MiB: no more than %d", low>>20, x86LowMax>>20)
+	}
+	// the addresses: those the variant has, and no others
+	if (d.OURIP != 0) != (flags&fOurIP != 0) {
+		if flags&fOurIP != 0 {
+			add("OURIP: none, for a system that has one of its own")
+		} else {
+			add("OURIP: one, for a system that asks by DHCP")
+		}
+	}
+	has6, want6 := d.IP6 != [16]byte{}, uint16(0)
+	if has6 {
+		want6 = ip6sum(d.IP6)
+	}
+	if has6 != (flags&fOurIP6 != 0) {
+		if has6 {
+			add("IP6: one, for a system without IPv6")
+		} else {
+			add("IP6: none, for a system with IPv6")
+		}
+	}
+	if d.IP6S != want6 {
+		add("IP6S is not the sum of IP6")
+	}
+	// the chain: as gen.py makes it, for this key, short enough for the transcript, its buffer
+	chain, ee := int64(d.EECERTLen), int64(at)+dEECERT
+	if chain < 14 || chain > transcript-x86Rest || ee+chain > total {
+		return add("EECERT_LEN %d: 14 up to %d, inside the image", chain, transcript-x86Rest)
+	}
+	if err := chainKey(img[ee:ee+chain], img[at+dKey:at+dEECERT]); err != "" {
+		add("%s", err)
+	}
+	if d.HSShift != hsShift(int(chain)) {
+		add("HS_SHIFT %d, for a chain that takes %d", d.HSShift, hsShift(int(chain)))
+	}
+	// the site: right behind the chain, to the image's end
+	if int64(d.SiteOff) != dEECERT+chain || ee+chain+int64(d.SiteLen) != total {
+		return add("SITE_OFF, SITE_LEN: not the site right behind the chain, to the image's end")
+	}
+	return append(bad, checkSite(img[ee+chain:], d.Descriptor, x86ETagAt+x86ETagN)...)
 }
 
 // LocateX86: where the system of an image ends (DESC), found from the image alone: the SYSID
-// in front of a descriptor that says where the image ends, and does (mkdisk.py); -1 if none
+// in front of an image's own part that passes checkImageX86 (mkdisk.py); -1 if none
 func LocateX86(img []byte) int {
 	from := 0x1000 - sysIDLen
 	for from <= len(img) {
@@ -287,7 +348,7 @@ func LocateX86(img []byte) int {
 			break
 		}
 		at := p + sysIDLen
-		if at+dEECERT <= len(img) && img[p+4] == x86DVer && x86Whole(img, at, binary.LittleEndian.Uint32(img[p+8:])) {
+		if at <= len(img) && img[p+4] == x86DVer && len(checkImageX86(img[p+5], binary.LittleEndian.Uint32(img[p+8:]), at, img)) == 0 {
 			return at
 		}
 		from = p + 1
@@ -295,8 +356,8 @@ func LocateX86(img []byte) int {
 	return -1
 }
 
-// VerifyImageX86: mkimage.py verify: that img is system, with nothing changed and nothing
-// behind it but what MkImageX86 puts there; the system's SYSID and the descriptor. Its words
+// VerifyImageX86: mkimage.py verify: that img is system, with nothing changed, and behind it
+// what MkImageX86 puts there; the system's SYSID and the descriptor. Its words
 // are mkimage.py's.
 func VerifyImageX86(system, img []byte) (X86SysID, X86Descriptor, error) {
 	sid, err := x86SysID(system)
@@ -307,23 +368,8 @@ func VerifyImageX86(system, img []byte) (X86SysID, X86Descriptor, error) {
 	if len(img) < at || !bytes.Equal(img[:at], system) {
 		return sid, X86Descriptor{}, fmt.Errorf("the image's first %d bytes are not the system's", at)
 	}
-	if len(img) < at+dEECERT || !x86Whole(img, at, sid.Load) {
-		return sid, X86Descriptor{}, fmt.Errorf("the descriptor does not say where the image ends, or what it needs of memory")
+	if bad := checkImageX86(sid.Flags, sid.Load, at, img); len(bad) > 0 {
+		return sid, X86Descriptor{}, fmt.Errorf("the image is the system, but behind it: %s", strings.Join(bad, "; "))
 	}
-	d := readX86Descriptor(img, at)
-	has6 := d.IP6 != [16]byte{}
-	want6 := uint16(0)
-	if has6 {
-		want6 = ip6sum(d.IP6)
-	}
-	if (d.OURIP != 0) != (sid.Flags&fOurIP != 0) || has6 != (sid.Flags&fOurIP6 != 0) || d.IP6S != want6 {
-		return sid, d, fmt.Errorf("the descriptor's addresses are not the ones this system takes")
-	}
-	chain, p80, mask := int64(d.EECERTLen), int64(d.P80Len), int64(d.PTMask)
-	if d.HSShift != hsShift(int(chain)) || chain+x86Rest > transcript || p80 < 1 || p80 >= obMax ||
-		int64(d.OBMaxDivP80) != obMax/p80 || int64(d.P80Room) != max(0, 4096-p80) ||
-		int64(d.ATOff) != (mask+1)*8 || mask&(mask+1) != 0 || !bytes.Equal(img[at+descLen:at+76], make([]byte, 3)) {
-		return sid, d, fmt.Errorf("the descriptor is not what this tool makes of its chain and site")
-	}
-	return sid, d, nil
+	return sid, readX86Descriptor(img, at), nil
 }

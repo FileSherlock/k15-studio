@@ -25,6 +25,11 @@ import (
 //go:embed web
 var webFS embed.FS
 
+// webTypes: what the page's files are
+var webTypes = map[string]string{
+	"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8",
+}
+
 type Settings struct {
 	SaveDir string `json:"saveDir"`
 }
@@ -63,7 +68,14 @@ func (st *Studio) handler() http.Handler {
 	mux := http.NewServeMux()
 	web, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(web))
-	mux.Handle("GET /", files)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		// (said here: Go would ask Windows' registry, where any program may have changed what
+		// .js is, and with nosniff the browser would not run it)
+		if t := webTypes[r.URL.Path]; t != "" {
+			w.Header().Set("Content-Type", t)
+		}
+		files.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("POST /api/session", st.apiSession)
 	mux.HandleFunc("GET /api/state", st.authed(st.apiState))
 	mux.HandleFunc("POST /api/form", st.authed(st.apiForm))

@@ -1,3 +1,5 @@
+//go:build unix
+
 // k15go: the k15 tool's publish, as k15-studio does it (in Go), for k15's own test of it:
 // tools/hosttest.sh, with its `./k15 publish` this (internal/k15/hosttest.sh).
 //

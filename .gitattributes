@@ -1,0 +1,6 @@
+# Every text file as it is here, with LF, on every system: git for Windows would write CRLF
+# otherwise (core.autocrlf), and some of these are built into the program or run by a shell.
+# The systems are bytes, and so are their sums (internal/k15/systems: SHA256SUMS).
+* text=auto eol=lf
+*.bin binary
+SHA256SUMS -text

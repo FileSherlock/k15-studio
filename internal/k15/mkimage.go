@@ -2,11 +2,15 @@ package k15
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"crypto/x509"
 	"embed"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math/big"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -88,6 +92,7 @@ func ArmSystems() (int, error) {
 const (
 	sysMagic = "k15a"
 	dVer     = 1
+	maxResp  = 0x7fff // responses at most (the system keeps the number in 15 bits; pack.py's limit)
 	sysIDLen = 16
 	dKey     = 80  // the key behind the descriptor's 80 bytes,
 	dEECERT  = 112 // and EECERT behind the key
@@ -386,7 +391,7 @@ func MkImage(system []byte, gen, ip, ip6 string) ([]byte, error) {
 }
 
 // checkImage: what is wrong with the image's own part (img from at, DESC, on) for the system
-// sid says; nothing if it is what MkImage makes of some chain, site and addresses
+// sid says; nothing if it is what MkImage makes of some chain, key, site and addresses
 func checkImage(sid SysID, at int, img []byte) []string {
 	if len(img) < at+dEECERT {
 		return []string{"it ends before its descriptor and key do"}
@@ -429,46 +434,145 @@ func checkImage(sid SysID, at int, img []byte) []string {
 	if d.IP6S != want6 {
 		add("IP6S is not the sum of IP6")
 	}
-	// the chain: as gen.py makes it, long enough for nothing to run out, and its buffer
-	chain, ee := int(d.EECERTLen), at+dEECERT
-	switch {
-	case chain+5120 > transcript || chMax+chain+0x200 > transcript || chain < 10:
-		add("EECERT_LEN %d: 10 up to %d", chain, chainMax())
-	case len(img) < ee+chain || string(img[ee:ee+6]) != eeHead || img[ee+6] != 11 ||
-		int(img[ee+7])<<16|int(img[ee+8])<<8|int(img[ee+9]) != chain-10:
-		add("EECERT is not EncryptedExtensions and a Certificate of EECERT_LEN bytes")
-	case d.HSShift != hsShift(chain):
-		add("HS_SHIFT %d, for a chain that takes %d", d.HSShift, hsShift(chain))
+	// the chain: as gen.py makes it, for this key, short enough for the transcript, its buffer
+	chain, ee := int64(d.EECERTLen), int64(at)+dEECERT
+	if chain < 14 || chain > int64(chainMax()) || ee+chain > int64(len(img)) {
+		add("EECERT_LEN %d: 14 up to %d, inside the image", chain, chainMax())
+		return bad
 	}
-	// the site: right behind the chain, to the image's end, and its tables inside it
-	siteAt := ee + chain + (8-(ee+chain)%8)%8
-	n := int(d.SiteLen)
-	lo, hi := min(ee+chain, len(img)), min(siteAt, len(img)) // (as Python slices: clamped, empty if lo > hi)
-	zeros := lo >= hi || !bytes.ContainsFunc(img[lo:hi], func(r rune) bool { return r != 0 })
-	switch {
-	case robase+int(d.SiteOff) != siteAt || (robase+int(d.SiteOff))%8 != 0 || !zeros:
+	if err := chainKey(img[ee:ee+chain], img[at+dKey:at+dEECERT]); err != "" {
+		add("%s", err)
+	}
+	if d.HSShift != hsShift(int(chain)) {
+		add("HS_SHIFT %d, for a chain that takes %d", d.HSShift, hsShift(int(chain)))
+	}
+	// the site: 8-aligned behind the chain, to the image's end
+	site := ee + chain + (8-(ee+chain)%8)%8
+	behind := img[ee+chain : min(site, int64(len(img)))]
+	if int64(robase)+int64(d.SiteOff) != site || bytes.ContainsFunc(behind, func(r rune) bool { return r != 0 }) {
 		add("SITE_OFF: not the 8-aligned place behind the chain (zeros between)")
-	case siteAt+n != len(img):
+		return bad
+	}
+	if site+int64(d.SiteLen) != int64(len(img)) {
 		add("SITE_LEN: the site does not end where the image does")
-	default:
-		mask, atOff, last := int(d.PTMask), int(d.ATOff), int(max(d.A404, d.A405, d.A400))
-		if mask&(mask+1) != 0 || atOff != (mask+1)*8 || atOff+16*(last+1) > n {
-			add("PT_MASK, AT_OFF, A_40x: not a path table and a response table inside the site")
-		} else {
-			for a := 0; a <= last; a++ {
-				e := img[siteAt+atOff+16*a:]
-				if int(binary.LittleEndian.Uint32(e))+int(binary.LittleEndian.Uint32(e[4:])) > n {
-					add("response %d goes beyond the site", a)
-					break
-				}
+		return bad
+	}
+	return append(bad, checkSite(img[site:], d, int64(sid.ETagAt)+int64(sid.ETagLen))...)
+}
+
+// chainKey: what is wrong with EECERT (blob) for the key (32 bytes, d R mod n), "" if
+// nothing: it must be what gen.py makes, EncryptedExtensions, then a Certificate message
+// whose every entry is a certificate (DER) without extensions, the first of them for this
+// key (a key of zeros, an image made KEYLESS=1 to compare with, cannot sign: it passes).
+// (mkimage.py's chain_key, in k15 and in k15-arm.)
+func chainKey(blob, key []byte) string {
+	u24 := func(b []byte) int { return int(b[0])<<16 | int(b[1])<<8 | int(b[2]) }
+	chain := len(blob)
+	if chain < 14 || string(blob[:6]) != eeHead || blob[6] != 11 || u24(blob[7:]) != chain-10 || blob[10] != 0 || u24(blob[11:]) != chain-14 {
+		return "EECERT is not EncryptedExtensions and a Certificate message of EECERT_LEN bytes"
+	}
+	var certs []*x509.Certificate
+	for p := 14; p < chain; {
+		if p+3 > chain || p+3+u24(blob[p:])+2 > chain {
+			return "EECERT's certificate list is not entries of a certificate and no extensions"
+		}
+		n := u24(blob[p:])
+		if blob[p+3+n] != 0 || blob[p+4+n] != 0 {
+			return "EECERT's certificate list is not entries of a certificate and no extensions"
+		}
+		c, err := x509.ParseCertificate(blob[p+3 : p+3+n])
+		if err != nil {
+			return fmt.Sprintf("EECERT holds something that is no certificate (entry %d)", len(certs))
+		}
+		certs = append(certs, c)
+		p += 5 + n
+	}
+	if len(certs) == 0 {
+		return "EECERT has no certificate"
+	}
+	be := make([]byte, 32) // (the key is stored little-endian)
+	for i, b := range key {
+		be[31-i] = b
+	}
+	k := new(big.Int).SetBytes(be)
+	if k.Sign() == 0 {
+		return ""
+	}
+	if k.Cmp(n256) < 0 {
+		d := mod(mul(k, inv(bigR, n256)), n256)
+		if priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d.FillBytes(be)); err == nil && priv.PublicKey.Equal(certs[0].PublicKey) {
+			return ""
+		}
+	}
+	return "the key is not the one of EECERT's first certificate"
+}
+
+// checkSite: what is wrong with the site (its bytes, the image's last) for the descriptor:
+// everything the system reads through a number of the descriptor's or the tables' must lie
+// inside it, so that no number makes it send, compare or read anything else. etag: the bytes
+// a 304 must have for its ETag to be in it. (mkimage.py's check, in k15 and in k15-arm.)
+func checkSite(site []byte, d Descriptor, etag int64) []string {
+	var bad []string
+	add := func(f string, a ...any) []string { bad = append(bad, fmt.Sprintf(f, a...)); return bad }
+	n := int64(len(site))
+	u32 := func(o int64) int64 { return int64(binary.LittleEndian.Uint32(site[o:])) }
+	u16 := func(o int64) int64 { return int64(binary.LittleEndian.Uint16(site[o:])) }
+	// port 80's answer: inside the site, and the numbers that go by its length
+	p80 := int64(d.P80Len)
+	if p80 < 1 || p80 >= obMax || int64(d.P80Off)+p80 > n {
+		add("P80_OFF, P80_LEN: 1 up to %d bytes inside the site", obMax-1)
+	} else if int64(d.OBMaxDivP80) != obMax/p80 || int64(d.P80Room) != max(0, 4096-p80) {
+		add("OBMAX_DIV_P80, P80_ROOM: not what P80_LEN makes")
+	}
+	// the tables (pack.py): the path table, then the responses, 16 bytes each, the last of
+	// them the 400 (so many as A_40x say: 0 up to the largest); each response inside the site
+	mask, atOff, nresp := int64(d.PTMask), int64(d.ATOff), int64(max(d.A404, d.A405, d.A400))+1
+	if mask&(mask+1) != 0 || atOff != (mask+1)*8 || nresp > maxResp || atOff+16*nresp > n {
+		return add("PT_MASK, AT_OFF, A_40x: not a path table and a table of up to %d responses inside the site", maxResp)
+	}
+	resp := func(i, field int64) int64 { return u32(atOff + 16*i + 4*field) } // (0 offset, 1 length, 2 its head's, 3 flags)
+	for i := range nresp {
+		if resp(i, 0)+resp(i, 1) > n || resp(i, 2) > resp(i, 1) {
+			return add("response %d is not inside the site (its head inside it)", i)
+		}
+	}
+	// the path table: the walk ends at an empty place; a path's record is inside the site, and
+	// so is every response its request can get (the forms its flags name, two and four on, and
+	// with flag 8 behind each the 304, whose ETag is read where pack.py puts it)
+	empty := false
+	for slot := range mask + 1 {
+		off := u32(8*slot + 4)
+		if off == 0 {
+			empty = true
+			continue
+		}
+		if off+4 > n || off+4+u16(off+2) > n {
+			return add("path table place %d: its record is not inside the site", slot)
+		}
+		r, fl := u16(off), int64(0)
+		if r < nresp {
+			fl = resp(r, 3)
+		}
+		forms := []int64{r}
+		if fl&6 != 0 {
+			forms = append(forms, r+2)
+		}
+		if fl&4 != 0 {
+			forms = append(forms, r+4)
+		}
+		for _, f := range forms {
+			if f+(fl>>3&1) >= nresp {
+				return add("path table place %d: response %d (or a form of it) is not in the table", slot, r)
 			}
 		}
-		p80 := int(d.P80Len)
-		if p80 < 1 || p80 >= obMax || int(d.P80Off)+p80 > n {
-			add("P80_OFF, P80_LEN: 1 up to %d bytes inside the site", obMax-1)
-		} else if int(d.OBMaxDivP80) != obMax/p80 || int(d.P80Room) != max(0, 4096-p80) {
-			add("OBMAX_DIV_P80, P80_ROOM: not what P80_LEN makes")
+		for _, f := range forms {
+			if fl&8 != 0 && resp(f+1, 1) < etag {
+				return add("path table place %d: a 304 of response %d is too short for its ETag", slot, r)
+			}
 		}
+	}
+	if !empty {
+		add("the path table has no empty place: a path that is not there would be looked for for ever")
 	}
 	return bad
 }

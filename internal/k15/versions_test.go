@@ -17,9 +17,9 @@ var knownTools = map[string]string{
 	"tools/gen.py":     "9a9d962476aeb63c895302e9c638710984067454bcb30f589653213ce010f86b",
 	"tools/ec.py":      "cfa3d95e71abad00d43cfda00db82621ac40fff16db24484fd214f06327a1ffa",
 	"tools/pack.py":    "898a187faebc87a323908dfbc6338b481b065b7b80ce23ad44cf756a0e1a70ca",
-	"tools/mkimage.py": "53b0ea891fd9f069fc7226bd46e46cc4b68bccdf1728a8db99e3c89f5a5c769e",
+	"tools/mkimage.py": "f4a6173405ef6f04b4f39980cabf7a235ef883865f34fee3456786aee359e270",
 	"tools/made.py":    "a8e89cbffcd22ce4272a1e0bfd869f4979abac18023ebcc28a50ff27cd37c9bb",
-	"tools/mkdisk.py":  "526b20653c1fe20775284d8780b8ecc40d97588598182ade3e1cd58cb417a466",
+	"tools/mkdisk.py":  "a42d980cd138add4cf6c0b63a17243db778a62a9189aa37b63e493e776eb8572",
 	"k15":              "acd25eb4d50cdc261518dc7b27f07b6ac4e899c288436f958fb4ed6c5978a669",
 }
 

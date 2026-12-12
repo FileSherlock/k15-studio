@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -182,6 +183,19 @@ func TestSession(t *testing.T) {
 
 	if w := do("GET", "/", "", nil); w.Code != 200 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'self'") {
 		t.Errorf("the page: %d", w.Code)
+	}
+	// (what the machine says .js and .css are, Windows' registry, must not matter)
+	for ext, good := range map[string]string{".js": mime.TypeByExtension(".js"), ".css": mime.TypeByExtension(".css"), ".html": mime.TypeByExtension(".html")} {
+		mime.AddExtensionType(ext, "text/plain")
+		defer mime.AddExtensionType(ext, good)
+	}
+	for path, want := range map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8"} {
+		if w := do("GET", path, "", nil); w.Code != 200 || w.Header().Get("Content-Type") != want {
+			t.Errorf("%s: %d, %q", path, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+	if ents, _ := webFS.ReadDir("web"); len(ents) != len(webTypes) {
+		t.Errorf("%d files of the page, %d types of them", len(ents), len(webTypes))
 	}
 	if w := do("GET", "/", "", map[string]string{"Host": "evil.example:4444"}); w.Code != http.StatusMisdirectedRequest {
 		t.Errorf("another host name: %d", w.Code)

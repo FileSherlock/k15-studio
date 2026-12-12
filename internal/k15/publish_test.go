@@ -329,3 +329,25 @@ func TestUp(t *testing.T) {
 		t.Error("with --staging, a site whose certificate nobody believes is not up")
 	}
 }
+
+// ssh takes the known_hosts file as one, whatever its folder is called
+func TestKnownHostsOpt(t *testing.T) {
+	for path, want := range map[string]string{
+		"/dev/shm/k15.1/known_hosts":      `UserKnownHostsFile="/dev/shm/k15.1/known_hosts"`,
+		"/tmp/First Last/50% \"x\"/known": `UserKnownHostsFile="/tmp/First Last/50%% \"x\"/known"`,
+	} {
+		if got := knownHostsOpt(path); got != want {
+			t.Errorf("%s: %s, not %s", path, got, want)
+		}
+	}
+	ssh, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("no ssh")
+	}
+	// (ssh takes 32 names at most: of this one, unquoted, it would make 41)
+	path := "/tmp/" + strings.Repeat("w ", 40) + "/50%/known"
+	out, err := exec.Command(ssh, "-F", "none", "-G", "-o", knownHostsOpt(path), "host.test").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "userknownhostsfile "+path+"\n") {
+		t.Errorf("ssh -G: %v, without %q:\n%s", err, path, out)
+	}
+}

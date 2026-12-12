@@ -102,9 +102,16 @@ func (m *machine) sleep(d time.Duration) error {
 	}
 }
 
+// knownHostsOpt: ssh's option for this known_hosts file. Quoted: ssh takes several names
+// there, with blanks between them, and the folder may have one in its name (a Windows
+// user's, "First Last"); a "%" would name something of ssh's
+func knownHostsOpt(path string) string {
+	return `UserKnownHostsFile="` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(filepath.ToSlash(path)) + `"`
+}
+
 // rsh: a command for the machine's root shell; its exit status (255: ssh did not reach it)
 func (m *machine) rsh(command string, in io.Reader, out io.Writer, quiet bool) (int, error) {
-	args := append(append(append([]string(nil), sshOpts...), "-o", "UserKnownHostsFile="+m.known), "root@"+m.p.Host, command)
+	args := append(append(append([]string(nil), sshOpts...), "-o", knownHostsOpt(m.known)), "root@"+m.p.Host, command)
 	cmd := exec.Command(orDefault(m.p.SSH, "ssh"), args...)
 	cmd.Stdin, cmd.Stdout = in, out
 	var w *lineWriter

@@ -39,7 +39,7 @@ func MkDisk(bootPath, efiPath, osPath, outPath string) error {
 		return errors.New("mkdisk: where the image says it goes")
 	}
 	if desc := LocateX86(osbin); desc < 0 || binary.LittleEndian.Uint32(osbin[desc-sysIDLen+8:]) != load {
-		return errors.New("mkdisk: a whole image of a k15 system (tools/mkimage.py), whose descriptor says it ends where it does")
+		return errors.New("mkdisk: a whole image of a k15 system, and what tools/mkimage.py makes behind it (its verify: check)")
 	}
 	ceil := func(a, b int) int { return (a + b - 1) / b }
 	sectors := ceil(len(osbin), 512)

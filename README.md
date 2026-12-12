@@ -59,8 +59,8 @@ compare. Gzip is a port of zlib 1.3.1's deflate at level 9, which is what Python
 uses. Brotli is [andybalholm/brotli](https://github.com/andybalholm/brotli) v1.3.0, which
 at quality 11 and window 22 writes what brotli 1.2.0 does.
 
-It follows k15 and k15-arm as they are at the commits `K15Commit` (`3a9db8b`) and
-`ArmCommit` (`e46504f`) name, on their main (`internal/k15/versions.go`): their systems, and
+It follows k15 and k15-arm as they are at the commits `K15Commit` (`d8f8fe4`) and
+`ArmCommit` (`d44a497`) name, on their main (`internal/k15/versions.go`): their systems, and
 their tools. A new system is `make systems` there and a copy of its `systems/` here (into
 `internal/k15/systems/x86/` for k15, `internal/k15/systems/` for k15-arm); a test says when
 a checkout's systems differ from those built in. The SHA-256 of each k15 tool file the
@@ -68,19 +68,20 @@ port does in Go is in its tests (`internal/k15/versions_test.go`): with a k15 ch
 whose tools differ, they fail and say which, for what changed to be ported.
 
 Every image is checked as `mkimage.py verify` checks it before it is saved: the system's
-bytes, unchanged (on ARM but for the hz PE header's `SizeOfRawData`), and every number of
-the descriptor against the chain, the site and the variant; and an x86 disk is made of a
-whole image alone, as `mkdisk.py` makes it. On ARM what port 80 says may be one byte less
-than `pack.py` allows (262,143 bytes): the system finds how much of an answer is built in
-the low 18 bits of its end.
+bytes, unchanged (on ARM but for the hz PE header's `SizeOfRawData`), and behind them
+every number of the descriptor and of the site's tables that the system reads through,
+which must lead inside the site, and a certificate chain whose first certificate is for
+the key; and an x86 disk is made of an image that passes alone, as `mkdisk.py` makes it.
+On ARM what port 80 says may be one byte less than `pack.py` allows (262,143 bytes): the
+system finds how much of an answer is built in the low 18 bits of its end.
 
 What differs:
 
 - `made` says on its "packed with:" line that k15-studio packed the site. The rest is
-  what k15's `make` writes at `3a9db8b`: its commit and assembler are those that made the
-  built-in system (k15 `3a9db8b`, NASM 3.01), its defines that system's, so
+  what k15's `make` writes at `d8f8fe4`: its commit and assembler are those that made the
+  built-in system (k15 `d8f8fe4`, NASM 3.01), its defines that system's, so
   `tools/repro.sh system MADE` in k15 makes the system again from them; the hashes are the
-  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `2dcaffb` (GNU as
+  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `d44a497` (GNU as
   2.46: `make systems` there makes the built-in systems again).
 - A built-in ARM system must say it is the plain variant of its name (no option of a test,
   no DEBUG, CRYPTO and TSO as its platform has them), as k15-arm's `mkimage.py shipped`
@@ -189,11 +190,12 @@ All 28 of its checks pass (about two and a half minutes).
 
 ### Where it stands
 Done: the Go program, the local page with its one-time token, getting the image onto a
-machine (x86-64 and ARM64 servers, the Pi 4's SD card), all of k15's and k15-arm's tools in
-Go, byte-identical (no Python, make, openssl or curl), and the ready-made systems for all
-three, built in: no checkout and no assembler is needed for any of them. k15 (`3a9db8b`)
-and k15-arm (`e46504f`) each build a system once (`make systems`) that reads the site,
-certificate and key behind it at start. Not yet: a run on macOS or Windows (it builds for
-them, and nothing it does to make an image needs a program; publishing needs their
-`ssh`). No Pi 5 (k15-arm has no target for it). Let's Encrypt for ARM64 servers and the
-Pi is not there either: k15-arm has no such step.
+machine (x86-64 and ARM64 servers, the Pi 4's SD card), all of k15's and k15-arm's tools
+in Go, byte-identical (no Python, make, openssl or curl), and the ready-made systems for
+all three, built in: no checkout and no assembler is needed for any of them. k15
+(`d8f8fe4`) and k15-arm (`d44a497`) each build a system once (`make systems`) that reads
+the site, certificate and key behind it at start. Not yet: a run on macOS or Windows (it
+builds for them, and nothing it does to make an image needs a program; publishing needs
+their `ssh`). A checkout made by git for Windows has the same files (`.gitattributes`: LF,
+and the systems as they are). No Pi 5 (k15-arm has no target for it). Let's Encrypt for
+ARM64 servers and the Pi is not there either: k15-arm has no such step.
