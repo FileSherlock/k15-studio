@@ -3,7 +3,7 @@
 #
 #   ./release.sh            (a minute) Both checkouts (K15, K15ARM: ../k15, ../k15-arm) must
 #       have everything committed. Makes their systems (make systems), copies them here, writes
-#       the two commits into internal/k15/versions.go and README.md, and runs the tests.
+#       the two commits into internal/k15/versions.go and docs/port.md, and runs the tests.
 #   ./release.sh ported     the same, where a tool of k15's that this program does in Go has
 #       changed: without the word it stops and says which, for what changed to be ported first.
 #
@@ -20,7 +20,7 @@ for d in "$K15" "$K15ARM"; do
   [[ -z $(git -C "$d" status --porcelain) ]] || die "$d has changes that are not committed"
 done
 
-# (the assemblers that made says made the systems: another one is for versions.go and README.md)
+# (the assemblers that made says made the systems: another one is for versions.go and docs/port.md)
 as=$K15ARM/toolchain/usr/bin/aarch64-linux-gnu-as
 [[ -x $as ]] || as=aarch64-linux-gnu-as
 asv=$(LD_LIBRARY_PATH=$K15ARM/toolchain/usr/lib/x86_64-linux-gnu "$as" --version | sed -n 1p)
@@ -48,12 +48,12 @@ rm -f $S/*.bin $S/x86/*.bin
 install -m 644 "$K15"/systems/* $S/x86/
 install -m 644 "$K15ARM"/systems/* $S/
 
-# the commits, in versions.go and README.md
+# the commits, in versions.go and docs/port.md
 pin() { # NAME DIR: NAMECommit and NAMESource
   local new old
   new=$(git -C "$2" rev-parse HEAD) old=$(now "$1Commit")
   sed -i "s/^\(\t$1Commit *= \)\"[^\"]*\".*/\1\"${new:0:7}\" \/\/ $(git -C "$2" log -1 --format=%cs)/; s/^\(\t$1Source *= \)\"[^\"]*\"/\1\"$new\"/" $V
-  sed -i "s/$old/${new:0:7}/g" README.md
+  sed -i "s/$old/${new:0:7}/g" docs/port.md
   echo "$1 $old -> ${new:0:7}"
 }
 pin K15 "$K15"

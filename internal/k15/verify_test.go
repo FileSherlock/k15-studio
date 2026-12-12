@@ -126,15 +126,15 @@ func TestSummed(t *testing.T) {
 	}
 }
 
-// README.md names the commits this program follows
+// docs/port.md (which release.sh writes them into) names the commits this program follows
 func TestReadmeCommits(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "port.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, c := range map[string]string{"K15Commit": K15Commit, "ArmCommit": ArmCommit} {
 		if !bytes.Contains(b, []byte("`"+name+"` (`"+c+"`)")) {
-			t.Errorf("README.md does not say %s is %s", name, c)
+			t.Errorf("docs/port.md does not say %s is %s", name, c)
 		}
 	}
 	if !strings.HasPrefix(K15Source, K15Commit) || !strings.HasPrefix(ArmSource, ArmCommit) {

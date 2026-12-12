@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -30,11 +31,19 @@ func testStudio(t *testing.T) (*Studio, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// (whether this machine has hcloud and linode-cli is not what is tested)
-	was := lookPath
-	lookPath = func(cmd string) (string, error) { return "/usr/bin/" + cmd, nil }
-	t.Cleanup(func() { lookPath = was })
+	// (no test reads this machine's hcloud or linode-cli settings, or asks the real hosts:
+	// those that ask a host set up a fake one, startAPI)
+	emptyHome(t)
+	was := apiTransport
+	apiTransport = noNetwork{}
+	t.Cleanup(func() { apiTransport = was })
 	return newStudio(data), site
+}
+
+type noNetwork struct{}
+
+func (noNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
+	return nil, errors.New("a test asked " + r.URL.Host + ", which is not a fake")
 }
 
 func TestPlanRefuses(t *testing.T) {
@@ -62,8 +71,17 @@ func TestPlanRefuses(t *testing.T) {
 		},
 		"disk":   func(f *Form) { f.Action, f.Host, f.Provider, f.Disk = "publish", "203.0.113.7", "custom", "sda; rm" },
 		"rescue": func(f *Form) { f.Action, f.Host, f.Provider, f.Rescue = "publish", "203.0.113.7", "custom", "a\nb" },
-		"email":  func(f *Form) { f.Action, f.Host, f.Provider, f.Email = "publish", "203.0.113.7", "ready", "a@b;c" },
-		"host ":  func(f *Form) { f.Target, f.Action, f.Host = "arm", "deploy", "-oProxyCommand=x" },
+		// (no certificate of Let's Encrypt's for these)
+		"name ":  func(f *Form) { f.Action, f.Host, f.Provider, f.Name = "publish", "203.0.113.7", "ready", "203.0.113.7" },
+		"name  ": func(f *Form) { f.Action, f.Host, f.Provider, f.Name = "publish", "203.0.113.7", "ready", "server" },
+		"sans ": func(f *Form) {
+			f.Action, f.Host, f.Provider, f.SANs = "publish", "203.0.113.7", "ready", []string{"2001:db8::1"}
+		},
+		"sshKey": func(f *Form) {
+			f.Action, f.Host, f.Provider, f.SSHKey = "publish", "203.0.113.7", "ready", "/no/such/key"
+		},
+		"email": func(f *Form) { f.Action, f.Host, f.Provider, f.Email = "publish", "203.0.113.7", "ready", "a@b;c" },
+		"host ": func(f *Form) { f.Target, f.Action, f.Host = "arm", "deploy", "-oProxyCommand=x" },
 		// (what could pass for an option where it is given to a program)
 		"hcloudKey": func(f *Form) {
 			f.Action, f.Host, f.Provider, f.HcloudServer, f.HcloudKey = "publish", "203.0.113.7", "hetzner", "web1", "-x"
@@ -116,20 +134,22 @@ func TestPlanJobs(t *testing.T) {
 		t.Errorf("%d steps", len(j.Steps))
 	}
 
-	// x86, publish to Hetzner: nothing kept here
+	// x86, publish to Hetzner: nothing kept here (what the API is asked: TestPlanHosts)
+	st.setToken("hetzner", testToken)
+	st.setToken("linode", testToken)
 	j, errs = st.plan(&Form{Target: "x86", Action: "publish", Site: site, Name: "example.org", Host: "203.0.113.7",
 		Provider: "hetzner", HcloudServer: "web1", HcloudKey: "me", First: true, Email: "a@example.org", Staging: true})
 	if errs != nil {
 		t.Fatal(errs)
 	}
 	p := j.what.(*k15.Publish)
-	if p.Host != "203.0.113.7" || p.Name != "example.org" || p.Rescue != "hcloud server enable-rescue --ssh-key=me -- web1 && hcloud server reset -- web1" ||
-		p.Boot != "" || !p.First || p.Email != "a@example.org" || !p.Staging || p.Out != "" || p.Cert != "" || p.Pack.Cache != "600" || !p.Pack.Compress {
+	if p.Host != "203.0.113.7" || p.Name != "example.org" || p.Rescue.String() != "Hetzner, by its API: the rescue system for web1 with the key me, then a reset" ||
+		!p.Boot.None() || p.Undo.String() != "Hetzner, by its API: a reset of web1" || !p.First || p.Email != "a@example.org" || !p.Staging || p.Out != "" || p.Cert != "" || p.Pack.Cache != "600" || !p.Pack.Compress {
 		t.Errorf("publish: %+v", p)
 	}
 	j, _ = st.plan(&Form{Target: "x86", Action: "publish", Site: site, Name: "example.org", Host: "203.0.113.7",
 		Provider: "linode", LinodeID: "1", LinodeHelper: "2", LinodeK15: "3"})
-	if p := j.what.(*k15.Publish); p.Disk != "/dev/sdb" || p.Rescue != "linode-cli linodes reboot 1 --config_id 2" || p.Boot != "linode-cli linodes reboot 1 --config_id 3" {
+	if p := j.what.(*k15.Publish); p.Disk != "/dev/sdb" || p.Rescue.String() != "Linode, by its API: a reboot of 1 into its configuration 2 (helper)" || p.Boot.String() != "Linode, by its API: a reboot of 1 into its configuration 3 (k15)" || !p.Undo.None() {
 		t.Errorf("publish to Linode: %+v", p)
 	}
 

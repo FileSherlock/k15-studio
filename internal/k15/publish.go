@@ -35,21 +35,42 @@ import (
 // What the tool did with openssl, curl and gzip is done here; ssh is still the system's.
 // Its comments say why each step is as it is; what it says is what it says.
 type Publish struct {
-	Build          // the site, the name and the options (Out and Cert: made here, and gone after)
-	Host    string // where the machine is
-	Rescue  string // --rescue: the command that puts it into its rescue system
-	Boot    string // --boot: the command that starts it from its disk, if `reboot` there does not
-	Disk    string // --disk
-	First   bool   // --first
-	IfDue   bool   // --if-due
-	Days    int    // --days: renew when the certificate ends within so many (the k15 tool says 30)
-	Email   string // --email
-	Staging bool   // --staging
-	SSH     string // the ssh program ("ssh"; the k15 tool's K15_SSH)
+	Build           // the site, the name and the options (Out and Cert: made here, and gone after)
+	Host    string  // where the machine is
+	Rescue  Command // --rescue: the command that puts it into its rescue system
+	Boot    Command // --boot: the command that starts it from its disk, if `reboot` there does not
+	Undo    Command // what starts it from its disk where ssh does not get into its rescue system (or Boot)
+	Key     string  // the ssh key ("": the ones ssh takes by itself)
+	Disk    string  // --disk
+	First   bool    // --first
+	IfDue   bool    // --if-due
+	Days    int     // --days: renew when the certificate ends within so many (the k15 tool says 30)
+	Email   string  // --email
+	Staging bool    // --staging
+	SSH     string  // the ssh program ("ssh"; the k15 tool's K15_SSH)
+
+	Phase func(int) // told how far Run is (nil: nobody asks): one of the Phase... below
+	Until time.Time // (said by Run, when the site is up: when its certificate ends)
+}
+
+// How far a publish is
+const (
+	PhasePack   = iota // the machine is looked at, and the image made, while it still serves
+	PhaseRescue        // into its rescue system, where it shows that it is the one
+	PhaseCert          // its certificate, and the image with it
+	PhaseWrite         // the image over its disk
+	PhaseUp            // started, until it answers
+)
+
+func (p *Publish) phase(n int) {
+	if p.Phase != nil {
+		p.Phase(n)
+	}
 }
 
 var (
-	sshOpts   = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "-o", "ForwardAgent=no"}
+	sshOpts = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "-o", "ForwardAgent=no",
+		"-o", "ControlPath=none"} // (no connection of before: the machine behind the address changes)
 	mailRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9][A-Za-z0-9.-]*$`)
 	wantRe    = regexp.MustCompile(`^[A-Za-z0-9/._-]*$`)
 	diskRe    = regexp.MustCompile(`^[A-Za-z0-9/._-]+$`)
@@ -82,6 +103,7 @@ type machine struct {
 	work  string
 	known string
 	disk  string
+	heard string // what ssh said last, where that is not shown (a probe)
 }
 
 // failed: an error that has been said (the k15 tool's die)
@@ -111,18 +133,24 @@ func knownHostsOpt(path string) string {
 
 // rsh: a command for the machine's root shell; its exit status (255: ssh did not reach it)
 func (m *machine) rsh(command string, in io.Reader, out io.Writer, quiet bool) (int, error) {
-	args := append(append(append([]string(nil), sshOpts...), "-o", knownHostsOpt(m.known)), "root@"+m.p.Host, command)
-	cmd := exec.Command(orDefault(m.p.SSH, "ssh"), args...)
+	args := append(append([]string(nil), sshOpts...), "-o", knownHostsOpt(m.known))
+	if m.p.Key != "" {
+		args = append(args, "-i", m.p.Key)
+	}
+	cmd := exec.Command(orDefault(m.p.SSH, "ssh"), append(args, "root@"+m.p.Host, command)...)
 	cmd.Stdin, cmd.Stdout = in, out
-	var w *lineWriter
-	if !quiet {
-		w = &lineWriter{log: m.e.Log}
-		cmd.Stderr = w
+	w := &lineWriter{log: m.e.Log}
+	if quiet {
+		m.heard = ""
+		w.log = func(l string) {
+			if l = clean(l); l != "" && !strings.HasPrefix(l, "Warning: Permanently added") {
+				m.heard = l
+			}
+		}
 	}
+	cmd.Stderr = w
 	err := m.e.Exec(cmd)
-	if w != nil {
-		w.Flush()
-	}
+	w.Flush()
 	if m.e.Context().Err() != nil {
 		return -1, errStop
 	}
@@ -136,21 +164,62 @@ func (m *machine) rsh(command string, in io.Reader, out io.Writer, quiet bool) (
 	return 0, nil
 }
 
-// local: a command of the caller's (--rescue, --boot), as the k15 tool runs it
-func (m *machine) local(command string) error {
-	sh := "bash"
-	if _, err := exec.LookPath(sh); err != nil {
-		sh = "sh"
+// clean: a line of ssh's (which may say what the far side sent) as it can be shown
+func clean(l string) string {
+	l = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, l))
+	return l[:min(len(l), 300)]
+}
+
+// local: a command of the caller's (--rescue, --boot), here
+func (m *machine) local(command Command) error {
+	var err error
+	if command.Func != nil {
+		err = command.Func(m.e.Context(), m.e.Log)
+	} else {
+		cmd := command.cmd()
+		w := &lineWriter{log: m.e.Log}
+		cmd.Stdout, cmd.Stderr = w, w
+		err = m.e.Exec(cmd)
+		w.Flush()
 	}
-	cmd := exec.Command(sh, "-c", command)
-	w := &lineWriter{log: m.e.Log}
-	cmd.Stdout, cmd.Stderr = w, w
-	err := m.e.Exec(cmd)
-	w.Flush()
 	if m.e.Context().Err() != nil {
 		return errStop
 	}
 	return err
+}
+
+// didNot: a command of the caller's failed. A function says why (a host's API: in words for
+// the user); what a program said is in the log already
+func (m *machine) didNot(c Command, err error) error {
+	if c.Func != nil {
+		return m.die("that did not work: %s (%v)", c, err)
+	}
+	return m.die("that did not work: %s", c)
+}
+
+// unreached: ssh does not get into the rescue system the machine was taken to. Nothing was
+// written to it: it is started from its disk as it was, where there is a command for that
+func (m *machine) unreached(why string) error {
+	back := m.p.Undo
+	if back.None() {
+		back = m.p.Boot
+	}
+	if back.None() {
+		return m.die("%s: it is still in its rescue system, and nothing was changed on its disk", why)
+	}
+	m.say("k15: %s: starting the machine as it was: %s", why, back)
+	if err := m.local(back); err != nil {
+		if err == errStop {
+			return err
+		}
+		return m.die("%s, and it could not be started from its disk (%v): it is still in its rescue system; nothing was changed on its disk", why, err)
+	}
+	return m.die("%s: it was started from its disk again, as it was", why)
 }
 
 func (m *machine) probe(want string) (string, int, error) {
@@ -167,6 +236,7 @@ func (m *machine) rescue() error {
 		return m.die("a disk called '%s'?", want)
 	}
 	dev, rc, err := m.probe(want)
+	said, refused := "", 0
 	for i := 0; i <= 100; i++ {
 		if err != nil {
 			return err
@@ -198,8 +268,11 @@ func (m *machine) rescue() error {
 			return m.die("%s has no disk %s", host, want)
 		}
 		if i == 0 { // nothing answers ssh (k15 is running there, or nothing is), or a Linux that lives on the disk
-			if m.p.Rescue == "" {
+			if m.p.Rescue.None() {
 				why, how := "", ""
+				if rc == 255 && m.heard != "" {
+					why = " (" + m.heard + ")"
+				}
 				if rc == 4 {
 					why = ": a Linux answers there that lives on the disk"
 					how = " (and the disk is then k15's alone; --grub puts k15 beside that Linux)"
@@ -211,10 +284,21 @@ func (m *machine) rescue() error {
 				if err == errStop {
 					return err
 				}
-				return m.die("that did not work: %s", m.p.Rescue)
+				return m.didNot(m.p.Rescue, err)
+			}
+		} else if rc == 255 {
+			if m.heard != said && m.heard != "" {
+				said = m.heard
+				m.say("waiting for its rescue system: %s", said)
+			}
+			// (a refusal or two can be the old system's, on its way out)
+			if !strings.Contains(m.heard, "Permission denied") && !strings.Contains(m.heard, "Too many authentication failures") {
+				refused = 0
+			} else if refused++; refused >= 20 {
+				return m.unreached(fmt.Sprintf("%s answers, but takes none of your ssh keys (%s)", host, m.heard))
 			}
 		}
-		if err := m.sleep(3 * time.Second); err != nil {
+		if err := m.sleep(probeEvery); err != nil {
 			return err
 		}
 		if err := os.WriteFile(m.known, nil, 0o600); err != nil {
@@ -222,17 +306,22 @@ func (m *machine) rescue() error {
 		}
 		dev, rc, err = m.probe(want)
 	}
-	return m.die("no rescue system answered ssh root@%s within five minutes", host)
+	if said != "" {
+		said = " (ssh said: " + said + ")"
+	}
+	return m.unreached(fmt.Sprintf("no rescue system answered ssh root@%s within five minutes%s", host, said))
 }
+
+var probeEvery = 3 * time.Second // (tests: sooner)
 
 // boot: the machine starts from its disk
 func (m *machine) boot() error {
-	if m.p.Boot != "" {
+	if !m.p.Boot.None() {
 		if err := m.local(m.p.Boot); err != nil {
 			if err == errStop {
 				return err
 			}
-			return m.die("that did not work: %s", m.p.Boot)
+			return m.didNot(m.p.Boot, err)
 		}
 		return nil
 	}
@@ -504,6 +593,18 @@ func (p *Publish) Run(e Env) error {
 	if err != nil {
 		return m.die("no request for a certificate could be made for: %s (%v)", strings.Join(names, " "), err)
 	}
+	// And the whole image, with a certificate of no worth: a site that cannot be packed is
+	// found while the machine still serves, and packing a large one costs it no time
+	b := p.Build
+	b.Out, b.Cert, b.OwnCert = out, filepath.Join(work, "trial"), false
+	if err := b.X86(siteOnly{e}); err != nil {
+		if ctx.Err() != nil {
+			return errStop
+		}
+		return m.die("the site could not be packed: %v. (The machine was not touched)", err)
+	}
+	packedFor, _ := os.ReadFile(filepath.Join(out, "name"))
+	p.phase(PhaseRescue)
 	if err := m.rescue(); err != nil {
 		return err
 	}
@@ -513,6 +614,7 @@ func (p *Publish) Run(e Env) error {
 	// A new certificate, if the machine has none, or one that ends soon or lacks a name, or
 	// one that nobody believes: a private CA's or the test server's, which an earlier image
 	// left on the disk (--first lets such a machine in; with --staging that is what is asked for)
+	p.phase(PhaseCert)
 	have, _ := firstCert(filepath.Join(cert, "server.pem"))
 	if have == nil || !goodFor(have, p.Days) || len(lacks(have, names)) > 0 || (!p.Staging && !trusted(filepath.Join(cert, "server.pem"))) {
 		m.say("asking Let's Encrypt for a certificate for %s, with a new key", san)
@@ -541,9 +643,8 @@ func (p *Publish) Run(e Env) error {
 		c, _ := firstCert(filepath.Join(cert, "server.pem"))
 		m.say("a new certificate, good until %s", enddate(c))
 	}
-	b := p.Build
-	b.Out, b.Cert = out, cert
-	if err := b.X86(e); err != nil {
+	b.Cert = cert
+	if err := b.x86Again(e, string(packedFor)); err != nil {
 		if ctx.Err() != nil {
 			return errStop
 		}
@@ -553,9 +654,11 @@ func (p *Publish) Run(e Env) error {
 		}
 		return m.die("the site could not be packed: %v", err)
 	}
+	p.phase(PhaseWrite)
 	if err := m.write(out, cert); err != nil {
 		return err
 	}
+	p.phase(PhaseUp)
 	name, _ := os.ReadFile(filepath.Join(out, "name"))
 	if !up(m, p.Host, string(name), p.Staging, p.SANs) {
 		if ctx.Err() != nil {
@@ -563,7 +666,19 @@ func (p *Publish) Run(e Env) error {
 		}
 		return m.die("the server did not answer https://%s/ within two minutes", urlHost(p.Name))
 	}
+	if c, err := firstCert(filepath.Join(cert, "server.pem")); err == nil {
+		p.Until = c.NotAfter
+	}
 	return nil
+}
+
+// siteOnly: of what is said while the image is made the first time, what it says of the site
+type siteOnly struct{ Env }
+
+func (s siteOnly) Log(l string) {
+	if strings.HasPrefix(l, "site: ") {
+		s.Env.Log(l)
+	}
 }
 
 // tmpDir: where keys are while this runs: in memory, where there is such a place
@@ -625,6 +740,12 @@ func liveCert(ctx context.Context, host, name string) (*x509.Certificate, error)
 	}
 	conn.Close()
 	return leaf, nil
+}
+
+// LiveCert: the certificate the site at host shows for name now, if somebody we believe
+// stands behind it: what vouches for a machine before it is taken into its rescue system
+func LiveCert(ctx context.Context, host, name string) (*x509.Certificate, error) {
+	return liveCert(ctx, host, name)
 }
 
 func verifyAnyTime(chain []*x509.Certificate, name string) (*x509.Certificate, error) {
@@ -952,7 +1073,7 @@ func waitServes(e Env, host, port, name string, leaf *x509.Certificate, limit ti
 			return errStop
 		}
 		if time.Now().Add(2 * time.Second).After(end) {
-			return fmt.Errorf("%s does not answer with the image's certificate (hcloud server reset, and deploy again)", addr)
+			return fmt.Errorf("%s does not answer with the image's certificate (a reset of the server brings its Debian back: then deploy again)", addr)
 		}
 		if err := pause(2 * time.Second); err != nil {
 			return err

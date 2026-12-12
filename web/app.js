@@ -18,13 +18,23 @@ let formTimer = null;
 // ---- talking to the program ---------------------------------------------------------
 
 async function api(method, path, body, signal) {
-  const r = await fetch(path, {
-    method,
-    signal,
-    headers: { "Authorization": "Bearer " + session, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    cache: "no-store",
-  });
+  let r;
+  try {
+    r = await fetch(path, {
+      method,
+      signal,
+      headers: { "Authorization": "Bearer " + session, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: "no-store",
+    });
+  } catch (e) {
+    if (e.name !== "AbortError" && $("#fatal").hidden) {
+      if ($("#gone").hidden) window.scrollTo({ top: 0 });
+      $("#gone").hidden = false;
+    }
+    throw e;
+  }
+  $("#gone").hidden = true;
   let data = {};
   try { data = await r.json(); } catch (_) { /* not JSON */ }
   if (r.status === 401) {
@@ -58,6 +68,8 @@ function showFatal(msg) {
   const f = $("#fatal");
   f.textContent = msg;
   f.hidden = false;
+  $("#gone").hidden = true;
+  $(".top-buttons").hidden = true;
   $("#form").hidden = true;
   $("#job").hidden = true;
 }
@@ -77,8 +89,8 @@ function setRadio(name, value) {
 
 const defaults = {
   target: "", action: "", site: "", name: "", sans: "", fixed: "0", ip: "", ip6: "",
-  host: "", provider: "hetzner", hcloudServer: "", hcloudKey: "", linodeId: "", linodeHelper: "", linodeK15: "",
-  rescue: "", boot: "", disk: "", first: false, email: "", staging: false, sshKey: "",
+  host: "", provider: "hetzner", hcloudServer: "", hcloudKey: "", linodeId: "", linodeHelper: "", linodeK15: "", hcloudArm: "",
+  rescue: "", boot: "", disk: "", email: "", staging: false, sshKey: "",
   certMode: "private", certDir: "", firmware: "download", firmwareDir: "",
   port80: "redirect", hsts: "", cacheMode: "age", cache: "", headers: "", compress: true,
   actionFor: {},
@@ -114,7 +126,11 @@ function fillForm(v) {
     if (!el) continue;
     if (el instanceof RadioNodeList) setRadio(k, String(val));
     else if (el.type === "checkbox") el.checked = !!val;
-    else el.value = val;
+    else {
+      // (a server, a key or a configuration picked before: known before the host says which there are)
+      if (el.dataset.from && val) addOption(el, val, val);
+      el.value = val;
+    }
   }
   pickAction(v.target, v.actionFor);
 }
@@ -132,9 +148,245 @@ function remember() {
   formMem = readForm();
   // (the commands stay in this page: people put API tokens into them. The program would not
   // keep them either)
-  const { rescue, boot, ...kept } = formMem;
   clearTimeout(formTimer);
-  formTimer = setTimeout(() => api("POST", "/api/form", kept).catch(() => {}), 500);
+  formTimer = setTimeout(() => api("POST", "/api/form", kept()).catch(() => {}), 500);
+}
+
+function kept() {
+  const { rescue, boot, ...rest } = formMem;
+  return rest;
+}
+
+// ---- what the hosts' APIs show of the user's servers -----------------------------------
+
+const hosts = {
+  hetzner: { data: null, ask: null, again: ["#hetznerAgain", "#armAgain"] }, // data: what it said (null: not asked yet)
+  linode: { data: null, ask: null, again: ["#linodeAgain"] },
+};
+
+// hasToken: the program has an API token for the host (the page is told where it is from)
+function hasToken(host) {
+  return !!(state && state.tokens && state.tokens[host] && state.tokens[host].from);
+}
+
+function addOption(sel, value, text) {
+  let o = [...sel.options].find(o => o.value === value);
+  if (!o) sel.add(o = new Option(text, value));
+  o.textContent = text;
+  return o;
+}
+
+async function loadHost(name) {
+  const h = hosts[name];
+  if (h.ask) h.ask.abort();
+  const ask = h.ask = new AbortController();
+  const again = h.again.map(s => $(s));
+  for (const b of again) { b.disabled = true; b.textContent = "Looking…"; }
+  try {
+    const q = name === "hetzner" ? "?key=" + encodeURIComponent($("#sshKey").value.trim()) : "";
+    const r = await api("GET", `/api/${name}${q}`, undefined, ask.signal);
+    if (ask !== h.ask) return;
+    h.data = r.ok ? r.data : { error: r.data.error || "It could not be asked.", servers: [], keys: [] };
+    if (state && h.data.token) state.tokens[name] = h.data.token;
+    renderTokens();
+    if (name === "hetzner") renderHetzner(); else renderLinode();
+    update();
+  } catch (e) {
+    if (ask === h.ask) h.data = null;
+  } finally {
+    if (ask === h.ask) {
+      h.ask = null;
+      for (const b of again) { b.disabled = false; b.textContent = "Look again"; }
+    }
+  }
+}
+
+// renderTokens: where a host's token is from, or the field to give one
+function renderTokens() {
+  for (const box of $$("[data-token]")) {
+    const host = box.dataset.token;
+    const t = (state && state.tokens && state.tokens[host]) || { from: "" };
+    const from = $("[data-token-from]", box);
+    from.replaceChildren();
+    if (t.from) {
+      from.append(`API token: ${t.from}. `);
+      if (t.kept) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "linkish";
+        b.textContent = "Forget it";
+        b.addEventListener("click", () => setToken(box, ""));
+        from.append(b, " ");
+      }
+      // (one that its host refuses can be put right here: one given here comes first)
+      const other = document.createElement("button");
+      other.type = "button";
+      other.className = "linkish";
+      other.textContent = "Give another";
+      other.addEventListener("click", () => { $("[data-token-ask]", box).hidden = false; $("input", box).focus(); });
+      from.append(other);
+    }
+    from.hidden = !t.from;
+    $("[data-token-ask]", box).hidden = !!t.from;
+  }
+}
+
+// setToken: the token typed, checked by its host and kept by the program ("": forgotten).
+// The page does not keep it: the field is emptied once it is kept
+async function setToken(box, token) {
+  const host = box.dataset.token, input = $("input", box), btn = $("[data-token-keep]", box);
+  clearError(input);
+  if (token === null) {
+    token = input.value.trim();
+    if (!token) { showErrors({ [host + "Token"]: "Paste the token first." }, form); return; }
+  }
+  btn.disabled = true;
+  btn.textContent = token ? "Checking…" : btn.textContent;
+  try {
+    const r = await api("POST", "/api/token", { host, token });
+    if (!r.ok) { showErrors(r.data.errors || { [host + "Token"]: r.data.error || "That did not work." }, form); return; }
+    input.value = "";
+    state.tokens[host] = r.data.token;
+    hosts[host].data = null;
+    renderTokens();
+    update();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Check and keep";
+  }
+}
+
+for (const box of $$("[data-token]")) {
+  $("[data-token-keep]", box).addEventListener("click", () => setToken(box, null));
+  $("input", box).addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); setToken(box, null); } });
+}
+
+const addr = s => s.ip || s.ip6 || "no public address";
+
+function renderHetzner() {
+  const { error, servers, keys } = hosts.hetzner.data;
+  const has = hasToken("hetzner");
+  const server = $("#hcloudServer"), key = $("#hcloudKey");
+  let note = has ? error || "" : "";
+  if (has && !error) {
+    fillSelect(server, servers.map(s => ({ value: s.name, off: s.arm,
+      text: `${s.name} (${addr(s)})` + (s.arm ? ", ARM: choose “ARM64 server” at the top" : "") })));
+    fillSelect($("#hcloudArm"), servers.map(s => ({ value: s.name, off: !s.arm,
+      text: `${s.name} (${addr(s)})` + (s.arm ? "" : ", x86: choose “x86-64 server” at the top") })), "Elsewhere: I type its address");
+    fillSelect(key, keys.map(k => ({ value: k.name, text: k.name + (k.here ? "" : " (not on this machine)") })));
+    const here = keys.filter(k => k.here);
+    if (here.length && !here.some(k => k.name === key.value)) key.value = here[0].name;
+    if (!servers.length) note = "Your Hetzner project has no server yet: make one in the Hetzner console, then press Look again.";
+    else if (!keys.length) note = "Your Hetzner project has no SSH key yet: add this machine's public key in the Hetzner console, then press Look again.";
+    else if (!here.length) note = "No SSH key of your Hetzner project was found on this machine. Choose the key's file under More settings. (If it has a passphrase, run ssh-add with it in a terminal, then press Look again.)";
+  }
+  $("#hetznerServerRow").hidden = !has;
+  // (one key that fits: there is nothing to choose)
+  $("#hetznerKeyRow").hidden = !has || !!error || keys.filter(k => k.here).length === 1;
+  $("#hetznerNote").textContent = note;
+  $("#hetznerNote").hidden = !note;
+  if (picker() === "arm") pickArm(false); else pickServer(false);
+}
+
+function renderLinode() {
+  const { error, servers } = hosts.linode.data;
+  const has = hasToken("linode");
+  let note = has ? error || "" : "";
+  if (has && !error) {
+    fillSelect($("#linodeId"), servers.map(s => ({ value: String(s.id), text: `${s.label} (${addr(s)})` })));
+    if (!servers.length) note = "Your Linode account has no Linode yet: make one in Cloud Manager and set it up for k15 (see below), then press Look again.";
+  }
+  $("#linodeRow").hidden = !has;
+  $("#linodeNote").textContent = note;
+  $("#linodeNote").hidden = !note;
+  pickLinode(false);
+}
+
+function fillSelect(sel, list, first = "Choose…") {
+  const was = sel.value;
+  sel.replaceChildren(new Option(first, ""));
+  for (const o of list) addOption(sel, o.value, o.text).disabled = !!o.off;
+  const still = list.find(o => o.value === was);
+  if (was && !still) addOption(sel, was, was + " (not there any more)");
+  sel.value = still && still.off ? "" : was;
+}
+
+// the server picked in the list that is shown, if one is (and so its address)
+function picked() {
+  const p = picker();
+  const h = hosts[p === "linode" ? "linode" : "hetzner"].data;
+  if (!p || !h || h.error) return null;
+  if (p === "linode") return h.servers.find(s => String(s.id) === $("#linodeId").value) || null;
+  return h.servers.find(s => s.name === $(p === "arm" ? "#hcloudArm" : "#hcloudServer").value) || null;
+}
+
+// takeAddress: a server's address comes with it (and, when it is chosen, its IPv6 address)
+function takeAddress(s, chosen) {
+  if (s) $("#host").value = s.ip || s.ip6;
+  if (s && chosen) $("#ip6").value = s.ip6;
+  if (chosen && !s) $("#host").value = "";
+  if (s || chosen) { showChanged(); remember(); }
+}
+
+function pickServer(chosen) { takeAddress(picker() === "hetzner" ? picked() : null, chosen && picker() === "hetzner"); }
+
+function pickArm(chosen) {
+  const s = picker() === "arm" ? picked() : null;
+  if (s || chosen && $("#hcloudArm").value) takeAddress(s, chosen);
+}
+
+// pickLinode: its address, and its configurations: those called helper and k15 where it has
+// them, else the two the user says
+function pickLinode(chosen) {
+  const s = picker() === "linode" ? picked() : null;
+  const found = $("#linodeFound"), both = $("#linodeConfigs");
+  const helper = $("#linodeHelper"), k15 = $("#linodeK15");
+  found.hidden = !s;
+  both.hidden = true;
+  if (s) {
+    const configs = s.configs.map(c => ({ value: String(c.id), text: `${c.label} (${c.id})` }));
+    fillSelect(helper, configs);
+    fillSelect(k15, configs);
+    if (s.helper && s.k15) {
+      helper.value = String(s.helper);
+      k15.value = String(s.k15);
+      found.textContent = "Its configurations helper and k15 are used: the first starts its rescue system, the second k15.";
+    } else if (s.configs.length >= 2) {
+      both.hidden = false;
+      found.textContent = "It has no configurations called helper and k15: say which of its configurations is which.";
+    } else {
+      found.textContent = "This Linode is not set up for k15 yet: it needs a second disk with a small Linux on it, and two configurations, helper and k15. The one-time setup is in k15's docs/server.md (below).";
+    }
+  }
+  takeAddress(s, chosen);
+}
+
+// showChanged: what under More settings is not as it comes, said while that is folded
+const moreNames = {
+  sans: "more names", ip6: "IPv6", ip: "fixed address", sshKey: "SSH key", disk: "disk", email: "e-mail", staging: "test certificate",
+  firmware: "own firmware", port80: "port 80", hsts: "HSTS", cacheMode: "caching", cache: "caching", headers: "headers", compress: "no compression",
+};
+function showChanged() {
+  const v = readForm();
+  const set = new Set();
+  const s = picked();
+  for (const [k, name] of Object.entries(moreNames)) {
+    const el = form.elements[k];
+    if ((el instanceof RadioNodeList ? el[0] : el).closest("[hidden]")) continue;
+    if (k === "ip6" && s && v.ip6 === s.ip6) continue; // (it came with the server)
+    if (k === "ip" ? v.fixed === "1" : typeof v[k] === "string" ? v[k].trim() !== defaults[k] : v[k] !== defaults[k]) set.add(name);
+  }
+  $("#moreSet").textContent = set.size ? "set: " + [...set].join(", ") : "";
+}
+
+// picker: which list the server is picked from, its address with it ("": it is typed)
+function picker() {
+  const t = radio("target");
+  const a = $$('input[name="action"]', form).find(r => r.checked);
+  const p = form.elements.provider.value;
+  if (t === "x86" && a && a.value === "publish" && (p === "hetzner" || p === "linode")) return p;
+  if (t === "arm" && a && a.value === "deploy" && hasToken("hetzner") && $("#hcloudArm").value) return "arm";
+  return "";
 }
 
 // what is shown follows what is chosen
@@ -160,6 +412,13 @@ function update() {
     if (el.dataset.showFirmware !== undefined) show &&= has("showFirmware", ctx.firmware);
     el.hidden = !show;
   }
+  const pick = picker();
+  $("#hostRow").hidden = !!pick;
+  const arm = $("#armPickRow");
+  arm.hidden = !(target === "arm" && action === "deploy" && hasToken("hetzner"));
+  if ((pick === "hetzner" || !arm.hidden) && !hosts.hetzner.data && !hosts.hetzner.ask) loadHost("hetzner");
+  if (pick === "linode" && !hosts.linode.data && !hosts.linode.ask) loadHost("linode");
+  showChanged();
   let n = target === "rpi4" ? 1 : 2;
   for (const num of $$("[data-num]", form)) {
     if (num.closest("[hidden]")) continue;
@@ -174,9 +433,6 @@ function update() {
   }[`${target}/${action}`];
   const go = $("#goBtn");
   go.textContent = label || "Go";
-  const tool = state && state.checks.find(c => c.id === ctx.provider);
-  const said = $('.err[data-err="provider"]').textContent; // (by the program, when asked to start)
-  $("#providerNote").textContent = tool && !tool.ok && !said ? `Not found on this machine: ${tool.label}. ${tool.hint || ""}` : "";
   const missing = state ? (state.missing[`${target}/${action}`] || []) : [];
   const names = missing.map(id => checkLabel(id));
   $("#needsMsg").textContent = missing.length ? "Missing on this machine: " + names.join(", ") + " (see Setup)." : "";
@@ -186,6 +442,16 @@ function update() {
 function checkLabel(id) {
   const c = state && state.checks.find(c => c.id === id);
   return c ? c.label : id;
+}
+
+// clearError: what was said of a field is no longer said once that field is changed
+function clearError(el) {
+  const k = el.name || el.id;
+  if (!k) return;
+  const e = $$(".err[data-err]", form).find(e => e.dataset.err === k);
+  if (e) e.textContent = "";
+  if (el.classList) el.classList.remove("bad");
+  $("#setupError").hidden = true;
 }
 
 function clearErrors() {
@@ -208,6 +474,13 @@ function showErrors(errs, root = document) {
     if (e) e.textContent = msg;
     const folded = e && e.closest("details");
     if (folded) folded.open = true;
+    if (!e || e.closest("[hidden]")) { // (about what is not asked for here: said at the top)
+      const s = $("#setupError");
+      s.textContent = (s.hidden ? "" : s.textContent + " ") + msg;
+      s.hidden = false;
+      first = first || s;
+      continue;
+    }
     const input = root.querySelector(`[name="${k}"], #${CSS.escape(k)}`);
     if (input && input.classList) input.classList.add("bad");
     first = first || e;
@@ -242,10 +515,10 @@ function formBody() {
     linodeId: v.linodeId.trim(),
     linodeHelper: v.linodeHelper.trim(),
     linodeK15: v.linodeK15.trim(),
+    hcloudArm: picker() === "arm" ? v.hcloudArm : "",
     rescue: v.rescue.trim(),
     boot: v.boot.trim(),
     disk: v.disk.trim(),
-    first: v.first,
     email: v.email.trim(),
     staging: v.staging,
     sshKey: v.sshKey.trim(),
@@ -256,23 +529,58 @@ function formBody() {
 
 form.addEventListener("change", e => {
   if (e.target.name === "target") pickAction(e.target.value, saved().actionFor);
-  if (e.target.name === "provider") $('.err[data-err="provider"]').textContent = "";
+  // (another system, deed or host: what was said was about the one before)
+  if (["target", "action", "provider"].includes(e.target.name)) { clearErrors(); leavePicked(); }
+  else clearError(e.target);
+  if (e.target.name === "hcloudServer") pickServer(true);
+  if (e.target.name === "hcloudArm") { leavePicked(); pickArm(true); }
+  if (e.target.name === "linodeId") pickLinode(true);
+  if (e.target.name === "sshKey") hosts.hetzner.data = null; // (which keys are here: asked again)
   update();
   remember();
   if (e.target.name === "site") siteInfo();
 });
+// leavePicked: an address that came with a server picked in a list is not another one's
+function leavePicked() {
+  const p = picker();
+  if (p === "hetzner") { pickServer(true); return; }
+  if (p === "linode") { pickLinode(true); return; }
+  if (p === "arm") { pickArm(true); return; }
+  const h = hosts.hetzner.data, l = hosts.linode.data;
+  const all = [].concat(h && !h.error ? h.servers : [], l && !l.error ? l.servers : []);
+  for (const s of all) {
+    if ($("#host").value === (s.ip || s.ip6)) $("#host").value = "";
+    if ($("#ip6").value === s.ip6 && s.ip6) $("#ip6").value = "";
+  }
+}
+$("#hetznerAgain").addEventListener("click", () => loadHost("hetzner"));
+$("#armAgain").addEventListener("click", () => loadHost("hetzner"));
+$("#linodeAgain").addEventListener("click", () => loadHost("linode"));
+
 form.addEventListener("input", e => {
+  clearError(e.target);
   if (e.target.name === "ip" && e.target.value) setRadio("fixed", "1");
   if (e.target.name === "cache" && e.target.value) setRadio("cacheMode", "age");
   remember();
 });
 
-form.addEventListener("submit", async e => {
+form.addEventListener("submit", e => {
   e.preventDefault();
+  start();
+});
+
+let starting = false;
+
+async function start() {
+  if (starting) return;
+  starting = true;
   clearErrors();
-  const body = formBody();
+  formMem = readForm();
+  const body = Object.assign(formBody(), { form: kept() });
   const go = $("#goBtn");
   go.disabled = true;
+  if (body.action === "publish") go.textContent = "Checking…";
+  for (const b of $$("#sites button")) b.disabled = true;
   try {
     if (body.action === "publish" || body.action === "deploy") {
       // what is wrong first; then the question; then the deed
@@ -282,11 +590,14 @@ form.addEventListener("submit", async e => {
         else alert(c.data.error || "That did not work.");
         return;
       }
-      const what = body.action === "publish"
-        ? `Publish ${body.name} on ${body.host}?\n\nThe server's whole disk is written over, and the server is without a site for a minute or two.`
-        : `Start k15 on ${body.host}?\n\nIt replaces the running Debian until the server is reset.`;
-      const notes = (c.data.notes || []).map(n => "\n\nNote: " + n).join("");
-      if (!confirm(what + notes)) return;
+      const disk = body.disk && body.provider !== "linode" ? `The server's disk ${body.disk}` : "The server's whole disk";
+      const said = await ask(body.action === "publish"
+        ? { title: `Publish ${body.name} on ${body.host}?`, yes: "Publish",
+            text: `${disk} is written over, and the server is without a site for a minute or two.` }
+        : { title: `Start k15 on ${body.host}?`, yes: "Start it",
+            text: "It replaces the running Debian until the server is reset." }, c.data.notes, c.data.asks);
+      if (!said) return;
+      body.first = !!said.first;
     }
     const r = await api("POST", "/api/run", body);
     if (r.ok) {
@@ -296,10 +607,128 @@ form.addEventListener("submit", async e => {
     } else {
       alert(r.data.error || "That did not work.");
     }
+  } catch (e) {
+    if ($("#fatal").hidden && $("#gone").hidden) throw e; // (else it is said at the top)
   } finally {
+    starting = false;
+    renderPublished();
     update();
   }
-});
+}
+
+// ask: a question with what is to be known before it is answered. Each tick asked for has to
+// be set, but for the optional ones; what comes back says which are (null: no)
+function ask(q, notes, asks) {
+  const d = $("#ask"), yes = $("#askYes");
+  $("#askTitle").textContent = q.title;
+  $("#askText").textContent = q.text;
+  yes.textContent = q.yes;
+  $("#askNotes").replaceChildren(...(notes || []).map(n => {
+    const li = document.createElement("li");
+    li.textContent = n;
+    return li;
+  }));
+  const ticks = [];
+  $("#askTicks").replaceChildren(...(asks || []).map(a => {
+    const div = document.createElement("div");
+    div.className = a.optional ? "tick" : "tick notice warn";
+    const p = document.createElement("p");
+    p.textContent = a.text;
+    const label = document.createElement("label");
+    label.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.addEventListener("change", ready);
+    label.append(box, " " + a.label);
+    ticks.push({ a, box });
+    if (a.optional) {
+      p.className = "help";
+      div.append(label, p);
+    } else div.append(p, label);
+    return div;
+  }));
+  function ready() { yes.disabled = ticks.some(t => !t.a.optional && !t.box.checked); }
+  ready();
+  return new Promise(done => {
+    let said = null;
+    yes.onclick = () => {
+      said = Object.fromEntries(ticks.map(t => [t.a.id, t.box.checked]));
+      d.close();
+    };
+    $("#askNo").onclick = () => d.close();
+    d.onclose = () => done(said);
+    d.showModal();
+  });
+}
+
+// ---- the sites published before --------------------------------------------------------
+
+function renderPublished() {
+  const list = (state && state.published) || [];
+  $("#published").hidden = !list.length;
+  $("#sites").replaceChildren(...list.map(s => {
+    const days = Math.floor((new Date(s.until) - Date.now()) / 86400000);
+    const due = days < 30;
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.href = `https://${s.name}/`;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = s.name;
+    const about = document.createElement("span");
+    about.className = due ? "due" : "help";
+    const date = new Date(s.until).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    about.textContent = (s.staging ? "Test certificate" : "Certificate") + (days < 0 ? ` ended on ${date}: browsers refuse the site`
+      : ` good until ${date}` + (due ? `: ${days === 1 ? "1 day" : days + " days"} left, renew it now` : ""));
+    const button = (label, cls, does) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = cls;
+      b.textContent = label;
+      b.disabled = starting;
+      b.addEventListener("click", does);
+      return b;
+    };
+    const text = document.createElement("div");
+    text.append(a, about);
+    const again = button(due ? "Renew" : "Update", due ? "primary" : "secondary", () => publishAgain(s));
+    again.title = due ? "Publishes it again, with a new certificate" : "Publishes what is in its folder now";
+    const said = document.createElement("span");
+    said.className = "help said";
+    text.append(said);
+    const cal = button("Remind me", "secondary", () => remind(s.name, said));
+    cal.title = "Puts the day to renew it into your calendar";
+    li.append(text, again, cal,
+      button("Remove", "secondary", async () => {
+        if (!confirm(`Take ${s.name} out of this list?\n\nNothing is done to its server.`)) return;
+        await api("POST", "/api/published/forget", { name: s.name });
+        refreshState();
+      }));
+    return li;
+  }));
+}
+
+// remind: the day to renew a site, into the calendar of this machine (a file, opened there)
+async function remind(name, said) {
+  said.textContent = "";
+  const r = await api("POST", "/api/published/remind", { name });
+  if (!r.ok) { said.textContent = r.data.error || "That did not work."; return; }
+  said.textContent = (r.data.opened ? `Opened in your calendar, for ${r.data.day}. If nothing opened, import this file there: ` : `For ${r.data.day}. Import this file into your calendar: `) + r.data.path;
+}
+
+// publishAgain: the form as it was for that site, and started (which asks first)
+function publishAgain(s) {
+  fillForm(Object.assign({}, defaults, s.form));
+  update();
+  remember();
+  siteInfo();
+  if (s.form.provider === "custom") {
+    clearErrors();
+    showErrors({ rescue: "Give your commands again (they are not kept), then press Publish." }, form);
+    return;
+  }
+  start();
+}
 
 let siteTimer = null;
 $("#site").addEventListener("input", () => {
@@ -312,6 +741,7 @@ async function siteInfo() {
   const p = $("#site").value.trim();
   const out = $("#siteInfo");
   out.textContent = "";
+  out.classList.remove("over");
   if (siteAsk) siteAsk.abort();
   if (!p) return;
   const ask = siteAsk = new AbortController();
@@ -328,7 +758,9 @@ async function siteInfo() {
   const bits = [`${d.files.toLocaleString()}${d.more ? "+" : ""} file${d.files === 1 ? "" : "s"}, ${size(d.bytes)}`];
   bits.push(d.index ? "index.html ✓" : "no index.html: “/” will be not found");
   if (d.notFound) bits.push("404.html ✓");
-  if (d.tooLarge) bits.push("too large: an image holds 768 MB at most");
+  if (d.tooLarge) bits.push(`too large: a site may be ${size(d.limit)} at most`);
+  else if (d.nearLimit) bits.push(`close to the limit of ${size(d.limit)}: it may not fit`);
+  out.classList.toggle("over", !!d.tooLarge);
   if (d.outside) bits.push(`${d.outside.toLocaleString()} ${d.outside === 1 ? "is a link" : "are links"} to outside the folder: what ${d.outside === 1 ? "it points" : "they point"} at is packed too`);
   out.textContent = bits.join(" · ");
 }
@@ -351,7 +783,7 @@ function showJob(id) {
   $("#jobNotes").hidden = true;
   $("#stopBtn").hidden = false;
   $("#backBtn").hidden = true;
-  $("#logBox").open = true;
+  $("#logBox").open = false;
   form.hidden = true;
   $("#job").hidden = false;
   window.scrollTo({ top: 0 });
@@ -414,125 +846,181 @@ async function poll() {
   if (j.state === "ok") {
     st.className = "notice ok";
     st.textContent = "Done.";
-    $("#logBox").open = false;
     showResults(j);
   } else if (j.state === "cancelled") {
     st.className = "notice warn";
     st.textContent = "Stopped.";
   } else {
     st.className = "notice error";
-    st.textContent = "It did not work: " + (j.error || "see below") + ". What the tools said is below.";
+    st.textContent = "It did not work: " + (j.error || "see below").replace(/([^.?!)])$/, "$1.");
+    $("#logBox").open = true;
   }
   refreshState();
 }
 
+// what was made: all that is needed saved with one button; what few need is folded away
 function showResults(j) {
   const box = $("#results");
   box.textContent = "";
-  for (const res of j.results || []) {
-    const div = document.createElement("div");
-    div.className = "result";
-    const h = document.createElement("h3");
-    h.textContent = res.label;
-    if (res.size) {
-      const s = document.createElement("span");
-      s.className = "size";
-      s.textContent = size(res.size);
-      h.append(s);
+  const files = (j.results || []).filter(r => r.kind === "file");
+  const main = files.filter(r => !r.extra), extra = files.filter(r => r.extra);
+  for (const res of (j.results || []).filter(r => !r.extra)) box.append(resultBox(res));
+  if (main.length) box.append(saver(j, main, main.length > 1 ? `Save ${main.length} files` : "Save"));
+  if (extra.length) {
+    const d = document.createElement("details");
+    const sum = document.createElement("summary");
+    const label = document.createElement("span");
+    label.className = "more";
+    label.textContent = "Other files";
+    sum.append(label);
+    d.append(sum);
+    for (const res of extra) {
+      const div = resultBox(res);
+      div.append(saver(j, [res], "Save"));
+      d.append(div);
     }
-    if (res.secret) {
-      const s = document.createElement("span");
-      s.className = "secret";
-      s.textContent = "holds the private key: keep it to yourself";
-      h.append(s);
-    }
-    div.append(h);
-    if (res.text) {
-      const p = document.createElement("p");
-      p.textContent = res.text;
-      div.append(p);
-    }
-    if (res.kind === "link") {
-      const a = document.createElement("a");
-      a.className = "open";
-      a.href = res.url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = "Open " + res.url;
-      div.append(a);
-    }
-    if (res.kind === "file") {
-      const row = document.createElement("div");
-      row.className = "row";
-      const lab = document.createElement("span");
-      lab.textContent = "Save to";
-      lab.className = "help";
-      lab.style.margin = "0";
-      const dir = document.createElement("input");
-      dir.type = "text";
-      dir.value = state ? state.saveDir : "";
-      dir.spellcheck = false;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "primary";
-      btn.textContent = "Save " + res.name;
-      const look = document.createElement("button");
-      look.type = "button";
-      look.className = "secondary";
-      look.textContent = "Browse…";
-      look.addEventListener("click", () => openBrowser(dir, false));
-      const out = document.createElement("div");
-      out.className = "saved";
-      const offer = (label, does) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "secondary";
-        b.textContent = label;
-        b.addEventListener("click", does);
-        out.append(b);
-      };
-      const save = async (how = {}) => {
-        btn.disabled = true;
-        out.className = "saved";
-        out.textContent = "Saving…";
-        let r;
-        try {
-          r = await api("POST", "/api/save", { job: j.id, result: res.id, dir: how.dir ?? dir.value, ...how });
-        } catch (_) {
-          r = { ok: false, data: {} };
-        }
-        btn.disabled = false;
-        if (r.ok) {
-          const name = r.data.path.split(/[\\/]/).pop();
-          out.textContent = (how.exists === "replace" ? "Replaced: " : name !== res.name ? "Saved beside the older one, as " : "Saved: ") + r.data.path;
-          offer("Show in folder", () => api("POST", "/api/reveal", { path: r.data.path }));
-          if (state) {
-            // (the other files' folder too, where none was chosen for them)
-            for (const el of $$("#results .row input")) if (el.value === state.saveDir) el.value = r.data.dir;
-            state.saveDir = r.data.dir;
-          }
-          return;
-        }
-        out.textContent = r.data.error || "It could not be saved.";
-        if (r.data.ask === "create") {
-          out.className = "saved ask";
-          offer("Make it and save", () => save({ ...how, dir: r.data.path, create: true }));
-        } else if (r.data.ask === "replace") {
-          out.className = "saved ask";
-          offer("Replace it", () => save({ ...how, exists: "replace" }));
-          offer("Keep both", () => save({ ...how, exists: "keep" }));
-        } else {
-          out.className = "err";
-        }
-      };
-      btn.addEventListener("click", () => save());
-      // (what was asked was about the folder named then)
-      dir.addEventListener("input", () => { out.textContent = ""; });
-      row.append(lab, dir, look, btn);
-      div.append(row, out);
-    }
-    box.append(div);
+    box.append(d);
   }
+}
+
+function resultBox(res) {
+  const div = document.createElement("div");
+  div.className = "result";
+  const h = document.createElement("h3");
+  h.textContent = res.label;
+  if (res.size) {
+    const s = document.createElement("span");
+    s.className = "size";
+    s.textContent = size(res.size);
+    h.append(s);
+  }
+  if (res.secret) {
+    const s = document.createElement("span");
+    s.className = "secret";
+    s.textContent = "holds the private key: keep it to yourself";
+    h.append(s);
+  }
+  div.append(h);
+  if (res.text) {
+    const p = document.createElement("p");
+    p.textContent = res.text;
+    div.append(p);
+  }
+  if (res.how && res.how.length) {
+    const d = document.createElement("details");
+    d.className = "how";
+    const sum = document.createElement("summary");
+    const label = document.createElement("span");
+    label.className = "more";
+    label.textContent = res.kind === "file" && /certificate/i.test(res.label) ? "How to add it" : "How to use it";
+    sum.append(label);
+    d.append(sum);
+    for (const h of res.how) {
+      const p = document.createElement("p");
+      p.textContent = h.text;
+      d.append(p);
+      if (h.code) {
+        const pre = document.createElement("pre");
+        pre.className = "log cmd";
+        pre.textContent = h.code;
+        d.append(pre);
+      }
+    }
+    div.append(d);
+  }
+  if (res.kind === "link") {
+    const a = document.createElement("a");
+    a.className = "open";
+    a.href = res.url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = "Open " + res.url;
+    div.append(a);
+  }
+  if (res.remind) {
+    const row = document.createElement("div");
+    row.className = "remind";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.textContent = "Put the day to renew it into my calendar";
+    const said = document.createElement("span");
+    said.className = "help";
+    b.addEventListener("click", () => remind(res.remind, said));
+    row.append(b, said);
+    div.append(row);
+  }
+  return div;
+}
+
+// saver: a folder, and a button that saves these files there, one after the other. What has
+// to be asked (a folder to make, files there already) is asked once for all of them
+function saver(j, files, title) {
+  const div = document.createElement("div");
+  div.className = "saver";
+  const row = document.createElement("div");
+  row.className = "row";
+  const button = (label, cls, does) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = cls;
+    b.textContent = label;
+    b.addEventListener("click", does);
+    return b;
+  };
+  const dir = document.createElement("input");
+  dir.type = "text";
+  dir.value = state ? state.saveDir : "";
+  dir.spellcheck = false;
+  dir.setAttribute("aria-label", "Folder to save to");
+  const out = document.createElement("div");
+  out.className = "saved";
+  const btn = button(title, "primary", () => save(0, [], {}));
+  const offer = (label, does) => out.append(button(label, "secondary", does));
+  // (from: the first of the files that is not saved yet; done: where the others are)
+  const save = async (from, done, how) => {
+    btn.disabled = true;
+    out.className = "saved";
+    out.textContent = "Saving…";
+    for (let i = from; i < files.length; i++) {
+      let r;
+      try {
+        r = await api("POST", "/api/save", { job: j.id, result: files[i].id, dir: how.dir ?? dir.value, create: !!how.create, exists: how.exists || "" });
+      } catch (_) {
+        r = { ok: false, data: {} };
+      }
+      if (r.ok) {
+        done = [...done, r.data.path];
+        if (state) {
+          // (the other files' folder too, where none was chosen for them)
+          for (const el of $$("#results .saver input")) if (el.value === state.saveDir) el.value = r.data.dir;
+          state.saveDir = r.data.dir;
+        }
+        continue;
+      }
+      btn.disabled = false;
+      out.textContent = r.data.error || "It could not be saved.";
+      if (r.data.ask === "create") {
+        out.className = "saved ask";
+        offer("Make it and save", () => save(i, done, { ...how, dir: r.data.path, create: true }));
+      } else if (r.data.ask === "replace") {
+        out.className = "saved ask";
+        offer("Replace", () => save(i, done, { ...how, exists: "replace" }));
+        offer("Keep both", () => save(i, done, { ...how, exists: "keep" }));
+      } else {
+        out.className = "err";
+      }
+      return;
+    }
+    btn.disabled = false;
+    out.textContent = "Saved: " + done.map((p, i) => i ? p.split(/[\\/]/).pop() : p).join(", ");
+    offer("Show in folder", () => api("POST", "/api/reveal", { path: done[0] }));
+  };
+  // (what was asked was about the folder named then)
+  dir.addEventListener("input", () => { out.textContent = ""; });
+  row.append(dir, button("Browse…", "secondary", () => openBrowser(dir, false)), btn);
+  div.append(row, out);
+  return div;
 }
 
 $("#stopBtn").addEventListener("click", async () => {
@@ -547,6 +1035,19 @@ $("#backBtn").addEventListener("click", () => {
   $("#job").hidden = true;
   form.hidden = false;
   update();
+});
+
+$("#quitBtn").addEventListener("click", async () => {
+  let r = await api("POST", "/api/quit", {});
+  if (r.status === 409) {
+    if (!confirm(r.data.error + "\n\nStop it, and quit?")) return;
+    r = await api("POST", "/api/quit", { stop: true });
+  }
+  if (!r.ok) return;
+  clearTimeout(polling);
+  jobId = null;
+  showFatal("k15-studio has ended. You can close this page.");
+  $("#fatal").classList.remove("error");
 });
 
 // ---- setup ---------------------------------------------------------------------------
@@ -569,6 +1070,8 @@ function renderState() {
   }
   const bad = state.checks.some(c => !c.ok && !c.optional);
   $("#setupBadge").hidden = !bad;
+  renderTokens();
+  renderPublished();
   update();
 }
 

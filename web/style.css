@@ -57,6 +57,7 @@ code { font-size: .9em; }
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   max-width: 880px; margin: 0 auto; padding: 1.75rem 1.25rem 1rem;
 }
+.top-buttons { display: flex; gap: .5rem; }
 .brand { display: flex; align-items: center; gap: .9rem; }
 .logo {
   display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 9px;
@@ -106,11 +107,12 @@ label, .label { display: block; font-weight: 550; margin-bottom: .3rem; }
 .help { color: var(--muted); font-size: .88rem; margin: .35rem 0 0; }
 .err { color: var(--danger); font-size: .88rem; margin: .35rem 0 0; }
 .err:empty { display: none; }
+.help.over { color: var(--danger); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem; }
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0 1rem; }
 .span3 { grid-column: 1 / -1; margin-top: -.5rem; margin-bottom: 1rem; }
 
-input[type=text], input[type=email], select, textarea {
+input[type=text], input[type=email], input[type=password], select, textarea {
   width: 100%; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 7px;
   background: var(--bg); color: var(--text); font: inherit;
 }
@@ -119,7 +121,7 @@ input.short { max-width: 20rem; }
 input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 0; border-color: var(--accent); }
 input.bad, textarea.bad, select.bad { border-color: var(--danger); }
 .row { display: flex; gap: .5rem; align-items: center; }
-.row input { flex: 1; }
+.row input, .row select { flex: 1; min-width: 0; }
 .inline-choices { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.25rem; }
 .inline-choices label, label.check { display: inline-flex; align-items: center; gap: .45rem; font-weight: 400; margin: 0; }
 .inline-choices input.short { width: 12rem; }
@@ -136,11 +138,17 @@ button.secondary { background: var(--card); color: var(--text); border-color: va
 button.secondary:hover:not(:disabled) { border-color: var(--accent); }
 button.ghost { background: transparent; color: var(--text); border-color: var(--line); }
 button.danger { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+button.linkish { background: none; border: 0; padding: 0; color: var(--accent); font-weight: 400; text-decoration: underline; }
 .badge {
   display: inline-grid; place-items: center; width: 1.1rem; height: 1.1rem; border-radius: 50%;
   background: var(--danger); color: #fff; font-size: .72rem; margin-left: .25rem;
 }
 
+details h3 { margin: 1.5rem 0 .75rem; padding-top: 1.1rem; border-top: 1px solid var(--line); font-size: .95rem; }
+details > summary + h3 { margin-top: 0; }
+.more::before { content: "▸ "; }
+details[open] > summary > .more::before { content: "▾ "; }
+details > summary:has(.more) { color: var(--muted); font-size: .9rem; margin: .75rem 0; }
 details > summary { cursor: pointer; list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 details > summary h2 { margin: 0; }
@@ -158,6 +166,22 @@ details[open] > summary { margin-bottom: 1rem; }
 .notice.warn { background: var(--warn-soft); color: var(--warn); }
 .notice p { margin: 0; }
 .notice p + p { margin-top: .4rem; }
+
+/* the sites published before */
+.sites { list-style: none; margin: 0; padding: 0; }
+.sites li { display: flex; align-items: center; gap: .5rem; padding: .6rem 0; border-top: 1px solid var(--line); }
+.sites li:first-child { border-top: 0; padding-top: 0; }
+.sites li:last-child { padding-bottom: 0; }
+.sites div { flex: 1; min-width: 0; }
+.sites a { font-weight: 600; word-break: break-all; }
+.sites .help, .sites .due { display: block; margin: 0; font-size: .88rem; }
+.sites .due { color: var(--warn); font-weight: 600; }
+.sites .said:empty { display: none; }
+.sites .said, .remind .help { word-break: break-all; }
+.sites li { flex-wrap: wrap; }
+.sites div { flex-basis: 16rem; }
+.remind { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-top: .75rem; }
+.remind .help { margin: 0; }
 
 /* a job */
 .job-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: .75rem; }
@@ -179,18 +203,23 @@ details[open] > summary { margin-bottom: 1rem; }
 .result h3 { margin: 0 0 .2rem; font-size: 1rem; display: flex; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
 .result .size { color: var(--muted); font-weight: 400; font-size: .88rem; }
 .result p { margin: .2rem 0 .6rem; color: var(--muted); font-size: .92rem; }
-.result .row input { font-size: .92rem; }
-.result .saved { color: var(--ok); font-size: .9rem; margin-top: .4rem; word-break: break-all; }
-.result .saved.ask { color: var(--warn); }
-.result .saved button { margin-left: .5rem; padding: .2rem .6rem; font-size: .85rem; }
+.result .saver { margin-top: .5rem; }
+.saver { margin-bottom: .75rem; }
+.saver .row input { font-size: .92rem; }
+.saver .saved { color: var(--ok); font-size: .9rem; margin-top: .4rem; word-break: break-all; }
+.saver .saved.ask { color: var(--warn); }
+.saver .saved button { margin-left: .5rem; padding: .2rem .6rem; font-size: .85rem; }
 .result a.open { font-weight: 600; font-size: 1.05rem; }
+.result .how > summary { margin: .2rem 0 0; }
+.result .how[open] > summary { margin-bottom: .5rem; }
+.result .how p { margin: .6rem 0 .3rem; }
+.log.cmd { margin: 0 0 .6rem; user-select: all; }
 .secret { color: var(--warn); font-size: .82rem; font-weight: 600; }
 
 .log {
   background: var(--code-bg); color: var(--code-text); border-radius: 8px; padding: .8rem 1rem; margin: .5rem 0 0;
   font-size: .8rem; line-height: 1.45; max-height: 26rem; overflow: auto; white-space: pre-wrap; word-break: break-word;
 }
-#logBox > summary { color: var(--muted); font-size: .9rem; }
 
 /* dialogs */
 dialog {
@@ -200,6 +229,11 @@ dialog {
 dialog::backdrop { background: rgba(10, 15, 14, .45); }
 .dialog-body { padding: 1.25rem 1.35rem; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+.notes { margin: .75rem 0; padding-left: 1.2rem; color: var(--warn); font-size: .92rem; }
+.notes:empty { display: none; }
+.tick { margin: 1rem 0 0; }
+.tick p { margin-bottom: .5rem; }
+.notice label.check { font-weight: 600; }
 .checks { width: 100%; border-collapse: collapse; margin: .5rem 0; font-size: .9rem; }
 .checks td { padding: .35rem .4rem; border-top: 1px solid var(--line); vertical-align: top; }
 .checks td:first-child { width: 1.4rem; font-weight: 700; }

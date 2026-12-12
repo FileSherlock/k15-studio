@@ -57,7 +57,10 @@ func main() {
 		ignoreTTIN()
 		go st.linkOnEnter(os.Stdin, os.Stdout)
 	}
-	fmt.Println("Builds and certificates are kept in " + data + ". Stop with Ctrl-C.")
+	fmt.Println("Builds and certificates are kept in " + data + ". Stop with Ctrl-C, or Quit in the page.")
+	for _, due := range st.dueSites(time.Now()) {
+		fmt.Println("To renew: " + due)
+	}
 	if !*noOpen {
 		go func() {
 			time.Sleep(200 * time.Millisecond)
@@ -109,14 +112,20 @@ func isTerminal(f *os.File) bool {
 	return err != nil || !os.SameFile(fi, null)
 }
 
-// endOnSignal: Ctrl-C (or SIGTERM) stops what runs, as the page's Stop does, and waits for
+// endOnSignal: Ctrl-C (or SIGTERM, or the page's Quit) stops what runs, as the page's Stop does, and waits for
 // it to end, so that what it holds is cleaned up (a publish's key, in /dev/shm) and what it
 // started is stopped too; then the program ends. A second Ctrl-C ends it at once, and still
 // stops what was started and removes the key.
 func (st *Studio) endOnSignal() {
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	<-sig
+	code := 130
+	select {
+	case <-sig:
+	case <-st.quit:
+		code = 0
+		time.Sleep(200 * time.Millisecond) // (for the answer to get to the page)
+	}
 	st.mu.Lock()
 	j := st.current
 	st.mu.Unlock()
@@ -136,7 +145,7 @@ func (st *Studio) endOnSignal() {
 		}
 	}
 	k15.RemoveWorkDirs()
-	os.Exit(130)
+	os.Exit(code)
 }
 
 func fatal(err error) {
@@ -168,7 +177,7 @@ func dataDir(flagged string) (string, error) {
 		dir = filepath.Join(base, "k15-studio")
 	}
 	dir = absPath(dir)
-	for _, sub := range []string{"", "builds", "certs", "firmware", "sites"} {
+	for _, sub := range []string{"", "builds", "certs", "firmware"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			return "", err
 		}
@@ -221,8 +230,9 @@ func openBrowser(url string) error {
 	return cmd.Start()
 }
 
-// openFolder shows a folder in the system's file manager.
-func openFolder(dir string) error {
+// openInSystem shows a folder in the system's file manager, or opens a file with what the
+// system has for its kind (a calendar file: the calendar).
+func openInSystem(dir string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

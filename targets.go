@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FileSherlock/k15-studio/internal/k15"
 )
@@ -42,6 +46,7 @@ type Form struct {
 	LinodeID     string `json:"linodeId"`
 	LinodeHelper string `json:"linodeHelper"`
 	LinodeK15    string `json:"linodeK15"`
+	HcloudArm    string `json:"hcloudArm"` // arm deploy: the Hetzner server picked, if one is ("": an address typed)
 	Rescue       string `json:"rescue"`
 	Boot         string `json:"boot"`
 	Disk         string `json:"disk"`
@@ -49,14 +54,14 @@ type Form struct {
 	Email        string `json:"email"`
 	Staging      bool   `json:"staging"`
 
-	// arm deploy
-	SSHKey string `json:"sshKey"`
+	SSHKey string `json:"sshKey"` // x86 publish, arm deploy
 
 	// rpi4
 	Firmware    string `json:"firmware"` // download, folder
 	FirmwareDir string `json:"firmwareDir"`
 
-	Check bool `json:"check"` // only say what is wrong, if anything: start nothing
+	Check bool            `json:"check"` // only say what is wrong, if anything: start nothing
+	Kept  json.RawMessage `json:"form"`  // the form as the page keeps it: kept with a site that was published
 }
 
 type formErrors map[string]string
@@ -132,25 +137,21 @@ func cleanList(in []string) []string {
 	return out
 }
 
-// the program that starts a host's rescue system: it runs on this machine
-var providerTools = map[string]struct{ cmd, hint string }{
-	"hetzner": {"hcloud", "https://github.com/hetznercloud/cli"},
-	"linode":  {"linode-cli", "pipx install linode-cli (https://github.com/linode/linode-cli)"},
+// where each host's API tokens are made, for the page and its errors
+var tokenWhere = map[string]string{
+	"hetzner": "Make one in the Hetzner console: your project, Security, API tokens, with Read & Write.",
+	"linode":  "Make one in Linode's Cloud Manager: your profile, API Tokens, with Read/Write for Linodes.",
 }
 
-var lookPath = exec.LookPath // (a test sets it)
-
-// providerLacks: what a host needs on this machine and is not here ("": nothing)
-func providerLacks(provider string) string {
-	t, ok := providerTools[provider]
-	if !ok {
-		return ""
-	}
-	if _, err := lookPath(t.cmd); err != nil {
-		return "This needs the " + t.cmd + " command, which is not on this machine: " + t.hint
-	}
-	return ""
+// noToken: what is said where a host's API token is needed and there is none
+func noToken(host string) string {
+	name := map[string]string{"hetzner": "Hetzner", "linode": "Linode"}[host]
+	return "k15-studio needs an API token of your " + name + " account to start the server's rescue system. " + tokenWhere[host]
 }
+
+// certName: a name Let's Encrypt gives a certificate for (as publish asks for it: not for an
+// IP address, nor for a name without a dot)
+func certName(s string) bool { return !isIP(s) && strings.Contains(s, ".") }
 
 // plan checks a form and makes the job it asks for.
 func (st *Studio) plan(f *Form) (*Job, formErrors) {
@@ -184,6 +185,9 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	f.Name = strings.TrimSpace(f.Name)
 	if !validName(f.Name) {
 		errs["name"] = "A domain name (example.org) or an IP address."
+		if f.Action == "publish" {
+			errs["name"] = "Your domain name, such as example.org."
+		}
 	}
 	sans := []string{}
 	for _, s := range cleanList(f.SANs) {
@@ -265,34 +269,77 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	host := strings.TrimSpace(f.Host)
 	pub := &k15.Publish{Host: host, Days: 30}
 	sshKey := ""
+	if k := strings.TrimSpace(f.SSHKey); k != "" && (f.Action == "publish" || f.Action == "deploy") {
+		sshKey = absPath(k)
+		if !isFile(sshKey) {
+			errs["sshKey"] = "That file is not there."
+		} else if strings.HasSuffix(sshKey, ".pub") {
+			errs["sshKey"] = "That is the public half: choose the file beside it, without .pub."
+		}
+	}
 	switch {
 	case f.Target == "x86" && f.Action == "publish":
+		if errs["name"] == "" && !certName(f.Name) {
+			errs["name"] = "Let's Encrypt gives certificates for domain names, such as example.org."
+		}
+		for _, s := range sans {
+			if errs["sans"] == "" && !certName(s) {
+				errs["sans"] = "Let's Encrypt gives certificates for domain names, not for " + s + "."
+			}
+		}
+		pub.Key = sshKey
 		if !validName(host) {
 			errs["host"] = "The server's IP address (or a name that points at it)."
-		}
-		if msg := providerLacks(f.Provider); msg != "" {
-			errs["provider"] = msg
+			switch f.Provider { // (the page has it from the server that is picked)
+			case "hetzner":
+				delete(errs, "host")
+				errs["hcloudServer"] = "Choose your server."
+			case "linode":
+				delete(errs, "host")
+				errs["linodeId"] = "Choose your Linode."
+			}
 		}
 		switch f.Provider {
 		case "hetzner":
 			if !token.MatchString(f.HcloudServer) {
-				errs["hcloudServer"] = "The server's name in Hetzner Cloud."
+				errs["hcloudServer"] = "Choose your server."
 			}
 			if !token.MatchString(f.HcloudKey) {
-				errs["hcloudKey"] = "The name of your SSH key in Hetzner Cloud (hcloud ssh-key list)."
+				errs["hcloudKey"] = "Choose the SSH key that this machine has."
 			}
-			// (names that cannot pass for options: no "-" first; and "--" before the server's)
-			pub.Rescue = fmt.Sprintf("hcloud server enable-rescue --ssh-key=%s -- %s && hcloud server reset -- %s",
-				f.HcloudKey, f.HcloudServer, f.HcloudServer)
+			// (the token is read now, and stays in these functions: nothing else has it)
+			t := st.tokenFor("hetzner")
+			if t.Token == "" {
+				errs["hetznerToken"] = noToken("hetzner")
+			}
+			api, server, key := newHetznerAPI(t.Token), f.HcloudServer, f.HcloudKey
+			pub.Rescue = k15.Command{Text: "Hetzner, by its API: the rescue system for " + server + " with the key " + key + ", then a reset",
+				Func: func(ctx context.Context, log func(string)) error { return api.Rescue(ctx, server, key, log) }}
+			// (the rescue system lasts one start: the next is from the disk)
+			pub.Undo = k15.Command{Text: "Hetzner, by its API: a reset of " + server,
+				Func: func(ctx context.Context, log func(string)) error { return api.ResetByName(ctx, server, log) }}
 		case "linode":
 			for k, v := range map[string]string{"linodeId": f.LinodeID, "linodeHelper": f.LinodeHelper, "linodeK15": f.LinodeK15} {
 				if !digits.MatchString(v) {
 					errs[k] = "A number."
 				}
 			}
+			if errs["linodeK15"] == "" && f.LinodeHelper == f.LinodeK15 {
+				errs["linodeK15"] = "Not the helper's configuration: the one that starts k15's disk."
+			}
+			t := st.tokenFor("linode")
+			if t.Token == "" {
+				errs["linodeToken"] = noToken("linode")
+			}
 			pub.Disk = "/dev/sdb"
-			pub.Rescue = fmt.Sprintf("linode-cli linodes reboot %s --config_id %s", f.LinodeID, f.LinodeHelper)
-			pub.Boot = fmt.Sprintf("linode-cli linodes reboot %s --config_id %s", f.LinodeID, f.LinodeK15)
+			api := newLinodeAPI(t.Token)
+			id, _ := strconv.ParseInt(f.LinodeID, 10, 64)
+			reboot := func(config, what string) k15.Command {
+				c, _ := strconv.ParseInt(config, 10, 64)
+				return k15.Command{Text: fmt.Sprintf("Linode, by its API: a reboot of %d into its configuration %d (%s)", id, c, what),
+					Func: func(ctx context.Context, log func(string)) error { return api.RebootInto(ctx, id, c, log) }}
+			}
+			pub.Rescue, pub.Boot = reboot(f.LinodeHelper, "helper"), reboot(f.LinodeK15, "k15")
 		case "ready":
 		case "custom":
 			for k, v := range map[string]string{"rescue": f.Rescue, "boot": f.Boot} {
@@ -300,15 +347,15 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 					errs[k] = "One line."
 				}
 			}
-			pub.Rescue, pub.Boot = strings.TrimSpace(f.Rescue), strings.TrimSpace(f.Boot)
-			if d := strings.TrimSpace(f.Disk); d != "" {
-				if !diskDev.MatchString(d) {
-					errs["disk"] = "A device, such as /dev/sdb."
-				}
-				pub.Disk = d
-			}
+			pub.Rescue.Shell, pub.Boot.Shell = strings.TrimSpace(f.Rescue), strings.TrimSpace(f.Boot)
 		default:
 			errs["provider"] = "Choose your host."
+		}
+		if d := strings.TrimSpace(f.Disk); d != "" && f.Provider != "linode" {
+			if !diskDev.MatchString(d) {
+				errs["disk"] = "A device, such as /dev/sdb."
+			}
+			pub.Disk = d
 		}
 		pub.First, pub.Staging = f.First, f.Staging
 		if e := strings.TrimSpace(f.Email); e != "" {
@@ -320,14 +367,13 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	case f.Target == "arm" && f.Action == "deploy":
 		if !validName(host) {
 			errs["host"] = "The server's address (or a name that points at it)."
-		}
-		if k := strings.TrimSpace(f.SSHKey); k != "" {
-			p := absPath(k)
-			if !isFile(p) {
-				errs["sshKey"] = "That file is not there."
-			} else {
-				sshKey = p
+			if f.HcloudArm != "" {
+				delete(errs, "host")
+				errs["hcloudArm"] = "Choose your server."
 			}
+		}
+		if f.HcloudArm != "" && !token.MatchString(f.HcloudArm) {
+			errs["hcloudArm"] = "Choose your server."
 		}
 	}
 
@@ -362,23 +408,28 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	privateNote := func(out string) []Result {
 		ca := filepath.Join(out, "ca.pem")
 		if fi, err := os.Stat(ca); err == nil && fi.Size() > 0 {
-			return []Result{{Kind: "file", Label: "Certificate authority to trust", path: ca, Name: "k15-" + s + "-ca.pem",
-				Text: "The certificate is a private one: browsers and curl need this to trust it (curl --cacert k15-" + s + "-ca.pem https://" + urlHost(f.Name) + "/)."}}
+			return []Result{{Kind: "file", Label: "Certificate for your browsers", path: ca, Name: "k15-" + s + "-ca.pem",
+				Text: "The site has a private certificate: each browser warns of it until you add this file to its certificate authorities.",
+				How:  caHow("k15-"+s+"-ca.pem", urlHost(f.Name))}}
 		}
 		return nil
+	}
+	prepare := func(j *Job, b *k15.Build) error {
+		j.log("in " + b.Out)
+		return b.Prepare()
 	}
 	// the steps of an ARM image (k15-arm's make PLAT=...: the system for it is built into this
 	// program, and the site goes behind it), and of its disk (x86's: below)
 	armSteps := func(b *k15.Build, plat string) []Step {
 		return []Step{
-			{Title: "Prepare " + b.Out, Func: func(j *Job) error { return b.Prepare() }},
-			{Title: "The certificate and the site (gen, pack)", Func: func(j *Job) error {
+			{Title: "Get ready", Func: func(j *Job) error { return prepare(j, b) }},
+			{Title: "Pack your site and its certificate", Func: func(j *Job) error {
 				if err := b.ArmGen(j); err != nil {
 					return err
 				}
 				return b.ArmPack(j)
 			}},
-			{Title: "The image: the " + plat + " system, and behind it the site, the chain and the key (mkimage)", Func: func(j *Job) error {
+			{Title: "Make the image", Func: func(j *Job) error {
 				if err := b.ArmImage(j, plat); err != nil {
 					return err
 				}
@@ -396,32 +447,64 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.what = b
 		j.Title = "Disk image for " + f.Name + " (x86-64)"
 		j.Steps = []Step{
-			{Title: "Prepare " + b.Out, Func: func(j *Job) error { return b.Prepare() }},
-			{Title: "The certificate (gen)", Func: func(j *Job) error { return b.Gen(j, b.Out) }},
-			{Title: "Pack the site (pack)", Func: func(j *Job) error { return b.PackSite(j, b.Out) }},
-			{Title: "The image: the x86 system, and behind it the chain, the key and the site (mkimage, made)", Func: func(j *Job) error { return b.ImageX86(j) }},
-			{Title: "Make the disk a BIOS or UEFI starts (mkdisk)", Func: func(j *Job) error { return b.DiskX86(j) }},
-			{Title: "What was made", Func: func(j *Job) error { return b.FinishX86(j) }},
+			{Title: "Get ready", Func: func(j *Job) error { return prepare(j, b) }},
+			{Title: "Get the certificate", Func: func(j *Job) error { return b.Gen(j, b.Out) }},
+			{Title: "Pack your site", Func: func(j *Job) error { return b.PackSite(j, b.Out) }},
+			{Title: "Make the image", Func: func(j *Job) error { return b.ImageX86(j) }},
+			{Title: "Make a disk of it", Func: func(j *Job) error { return b.DiskX86(j) }},
+			{Title: "Finish", Func: func(j *Job) error { return b.FinishX86(j) }},
 		}
 		j.results = func() []Result {
+			img := "k15-" + s + "-x86-64.img"
+			how := []How{{Text: "On a cloud server, “Publish to my server” does all of this. By hand: start the server's rescue system, and write the image over its disk from this machine (lsblk there shows the disk's name; everything on it is gone), then restart the server:",
+				Code: "ssh root@SERVER 'dd of=/dev/sda bs=1M conv=fsync' < " + img}}
+			if ip == "" { // (QEMU's own network hands out an address; a fixed one would not be reached)
+				try := []How{{Text: "To try it on this machine, with QEMU (Ctrl-C ends it). The site is then on port 8443 here:",
+					Code: "qemu-system-x86_64 -machine q35 -cpu max -m 2G -nodefaults -display none -drive file=" + img + ",format=raw,if=none,id=d0 -device virtio-scsi-pci -device scsi-hd,drive=d0 -netdev user,id=n0,hostfwd=tcp:127.0.0.1:8443-:443 -device virtio-net-pci,netdev=n0"}}
+				if !isIP(f.Name) { // (asked by its name, which the certificate is for)
+					ca := ""
+					if len(privateNote(b.Out)) > 0 {
+						ca = "--cacert k15-" + s + "-ca.pem "
+					}
+					try = append(try, How{Text: "Then, in another terminal:",
+						Code: "curl " + ca + "--resolve " + f.Name + ":8443:127.0.0.1 https://" + f.Name + ":8443/"})
+				}
+				how = append(try, how...)
+			}
 			r := []Result{
-				{Kind: "file", Label: "Disk image", path: filepath.Join(b.Out, "disk.img"), Name: "k15-" + s + "-x86-64.img", Secret: true,
+				{Kind: "file", Label: "Disk image", path: filepath.Join(b.Out, "disk.img"), Name: img, Secret: true, How: how,
 					Text: "Write it over a whole disk: a BIOS or UEFI firmware (Secure Boot off) starts it. It serves https://" + urlHost(f.Name) + "/ " + where + "."},
-				{Kind: "file", Label: "The system alone", path: filepath.Join(b.Out, "os.bin"), Name: "k15-" + s + "-x86-64.bin", Secret: true,
+				{Kind: "file", Label: "The system alone", path: filepath.Join(b.Out, "os.bin"), Name: "k15-" + s + "-x86-64.bin", Secret: true, Extra: true,
 					Text: "For GRUB or another multiboot loader."},
 			}
 			return append(r, privateNote(b.Out)...)
 		}
 	case f.Target == "x86" && f.Action == "publish":
 		pub.Build = b
-		pub.Cert = ""
+		pub.Cert, pub.OwnCert = "", false
 		j.what = pub
+		j.words = pageWords
 		j.Title = "Publish " + f.Name + " on " + host
-		j.Warning = "Stopping now can leave the server in its rescue system, or with a disk that no longer identifies it: the next publish then needs \"first time\"."
-		j.Steps = []Step{{Title: "Publish: certificate, image, disk, start (as k15 publish does)", Func: func(j *Job) error { return pub.Run(j) }}}
+		j.Warning = "Stopping now can leave the server in its rescue system, or with a disk that no longer identifies it: the next publish then asks whether it is a new server."
+		pub.Phase = func(n int) { j.at(n) }
+		j.Steps = []Step{k15.PhasePack: {Title: "Look at the server, and pack your site", Func: func(j *Job) error {
+			if err := pub.Run(j); err != nil {
+				return err
+			}
+			if err := st.keepPublished(f.Name, &Published{Name: f.Name, Host: host, When: time.Now(), Until: pub.Until,
+				Staging: pub.Staging, Form: readForm(f.Kept)}); err != nil {
+				j.log("note: what was published could not be kept for the list of your sites: " + err.Error())
+			}
+			return nil
+		}},
+			k15.PhaseRescue: {Title: "Start the server's rescue system"},
+			k15.PhaseCert:   {Title: "Get the certificate"},
+			k15.PhaseWrite:  {Title: "Write the image to the server's disk"},
+			k15.PhaseUp:     {Title: "Wait for your site to answer"},
+		}
 		j.results = func() []Result {
-			return []Result{{Kind: "link", Label: "Your site", URL: "https://" + urlHost(f.Name) + "/",
-				Text: "Nothing of it is kept here: the key and certificate live at the end of the server's disk. Run the same publish again to renew the certificate (it does nothing to it while it has more than 30 days left)."}}
+			return []Result{{Kind: "link", Label: "Your site", URL: "https://" + urlHost(f.Name) + "/", Remind: f.Name,
+				Text: certText(pub) + "It does not renew itself: open k15-studio in the month before, and press Renew beside the site. (Its key and certificate are on the server alone: nothing of them is kept here.)"}}
 		}
 	case f.Target == "arm" && f.Action == "build":
 		b := &b
@@ -429,12 +512,14 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.what = b
 		j.Title = "Disk image for " + f.Name + " (ARM64 server)"
 		j.Steps = append(armSteps(b, "hz"),
-			Step{Title: "Make the disk UEFI starts it from (efidisk)", Func: func(j *Job) error { return b.ArmDisk(j) }})
+			Step{Title: "Make a disk of it", Func: func(j *Job) error { return b.ArmDisk(j) }})
 		j.results = func() []Result {
 			r := []Result{
 				{Kind: "file", Label: "Disk image", path: filepath.Join(b.Out, "disk.img"), Name: "k15-" + s + "-arm64.img", Secret: true,
-					Text: "Write it over the server's disk: its UEFI firmware (Secure Boot off) starts it. It serves https://" + urlHost(f.Name) + "/ " + where + "."},
-				{Kind: "file", Label: "The image alone", path: filepath.Join(b.Out, "kernel8.img"), Name: "k15-" + s + "-arm64-kernel.img", Secret: true,
+					Text: "Write it over the server's disk: its UEFI firmware (Secure Boot off) starts it. It serves https://" + urlHost(f.Name) + "/ " + where + ".",
+					How: []How{{Text: "Start the server's rescue system, and write the image over its disk from this machine (lsblk there shows the disk's name; everything on it is gone), then restart the server. k15-arm has started such a disk in QEMU, not yet on a real server:",
+						Code: "ssh root@SERVER 'dd of=/dev/sda bs=1M conv=fsync' < k15-" + s + "-arm64.img"}}},
+				{Kind: "file", Label: "The image alone", path: filepath.Join(b.Out, "kernel8.img"), Name: "k15-" + s + "-arm64-kernel.img", Secret: true, Extra: true,
 					Text: "To start from Linux with kexec, or as an EFI application."},
 			}
 			return append(r, privateNote(b.Out)...)
@@ -446,11 +531,15 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.Title = "Start " + f.Name + " on " + host + " (ARM64)"
 		j.Warning = "Stopping now can leave the server between Debian and k15: a reset of the server brings Debian back."
 		j.Steps = append(armSteps(&h.Build, "hz"),
-			Step{Title: "Copy it to the server and start it there with kexec (as hz.sh deploy does)", Func: func(j *Job) error { return h.Send(j) }},
-			Step{Title: "Wait for it to answer with its certificate", Func: func(j *Job) error { return h.WaitServes(j) }})
+			Step{Title: "Copy it to the server and start it", Func: func(j *Job) error { return h.Send(j) }},
+			Step{Title: "Wait for your site to answer", Func: func(j *Job) error { return h.WaitServes(j) }})
 		j.results = func() []Result {
+			back := "a reset of the server brings Debian back: at Hetzner, in the console, the server's Power, Reset"
+			if f.HcloudArm != "" {
+				back = "a reset of " + f.HcloudArm + " brings Debian back: in the Hetzner console, its Power, Reset"
+			}
 			r := []Result{{Kind: "link", Label: "Your site", URL: "https://" + urlHost(f.Name) + "/",
-				Text: "k15 runs in place of the server's Debian until the server is reset (hcloud server reset NAME brings Debian back)."}}
+				Text: "k15 runs in place of the server's Debian until the server is reset (" + back + ")."}}
 			return append(r, privateNote(h.Out)...)
 		}
 	case f.Target == "rpi4":
@@ -494,13 +583,28 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			r := []Result{
 				{Kind: "file", Label: "SD card image", path: filepath.Join(b.Out, "sdcard.img"), Name: "k15-" + s + "-rpi4.img", Secret: true,
 					Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + ". (k15 has not yet run on a real Pi 4.)"},
-				{Kind: "file", Label: "The image alone", path: filepath.Join(b.Out, "kernel8.img"), Name: "k15-" + s + "-rpi4-kernel8.img", Secret: true,
+				{Kind: "file", Label: "The image alone", path: filepath.Join(b.Out, "kernel8.img"), Name: "k15-" + s + "-rpi4-kernel8.img", Secret: true, Extra: true,
 					Text: "kernel8.img, for a card you make yourself."},
 			}
 			return append(r, privateNote(b.Out)...)
 		}
 	}
 	return j, nil
+}
+
+// caHow: how a private CA's certificate gets into the browsers of the system this runs on
+// (Firefox keeps its own everywhere), and how to ask the site without one
+func caHow(file, host string) []How {
+	how := []How{{Text: "Firefox: Settings, Privacy & Security, Certificates, View Certificates, Authorities, Import. Tick “Trust this CA to identify websites”."}}
+	switch runtime.GOOS {
+	case "darwin":
+		how = append(how, How{Text: "Safari and Chrome: open the file (it goes into Keychain Access). Open the certificate there, and under Trust choose Always Trust."})
+	case "windows":
+		how = append(how, How{Text: "Edge and Chrome: put it among the Trusted Root Certification Authorities:", Code: "certutil -user -addstore Root " + file})
+	default:
+		how = append(how, How{Text: "Chrome and Chromium: Settings, Privacy and security, Security, Manage certificates. Import it among the authorities (newer versions: Custom, Installed by you)."})
+	}
+	return append(how, How{Text: "Without a browser:", Code: "curl --cacert " + file + " https://" + host + "/"})
 }
 
 const piConfig = "# k15 for the Raspberry Pi 4 (made by k15-studio)\narm_64bit=1\nkernel=kernel8.img\nenable_uart=1\n"

@@ -11,7 +11,6 @@ import (
 	"encoding/pem"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -58,9 +57,9 @@ func TestLinkOnEnter(t *testing.T) {
 // what the form said is kept, but not the commands (tokens), and nothing that is no field
 func TestFormKept(t *testing.T) {
 	st, _ := testStudio(t)
-	form := map[string]any{"site": "/a b", "rescue": "curl -H 'Token: s3cret'", "boot": "s3cret", "first": true, "name": 7,
+	form := map[string]any{"site": "/a b", "rescue": "curl -H 'Token: s3cret'", "boot": "s3cret", "first": true, "staging": true, "name": 7,
 		"target": `x"]`, "provider": "custom", "other": "s3cret", "actionFor": map[string]any{"x86": "build", "arm": `"]`, "z": "s3cret"}}
-	want := `{"actionFor":{"x86":"build"},"first":true,"provider":"custom","site":"/a b"}`
+	want := `{"actionFor":{"x86":"build"},"provider":"custom","site":"/a b","staging":true}`
 	if code, _ := call(t, st, "POST", "/api/form", form); code != 200 {
 		t.Fatal(code)
 	}
@@ -81,21 +80,29 @@ func TestFormKept(t *testing.T) {
 	}
 }
 
-func TestProviderTool(t *testing.T) {
+// a host whose API needs a token, and has none: said at the token's field; the others need
+// none. Setup shows no host's command: nothing of theirs is needed
+func TestProviderToken(t *testing.T) {
 	st, site := testStudio(t)
-	lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 	f := Form{Target: "x86", Action: "publish", Site: site, Name: "example.org", Host: "203.0.113.7",
 		HcloudServer: "web1", HcloudKey: "me", LinodeID: "1", LinodeHelper: "2", LinodeK15: "3"}
-	for provider, cmd := range map[string]string{"hetzner": "hcloud", "linode": "linode-cli", "ready": "", "custom": ""} {
+	for provider, field := range map[string]string{"hetzner": "hetznerToken", "linode": "linodeToken", "ready": "", "custom": ""} {
 		f.Provider = provider
 		_, errs := st.plan(&f)
-		if cmd == "" && errs != nil || cmd != "" && !strings.Contains(errs["provider"], cmd+" command") {
+		if field == "" && errs != nil || field != "" && (len(errs) != 1 || !strings.Contains(errs[field], "needs an API token") || !strings.Contains(errs[field], tokenWhere[provider])) {
 			t.Errorf("%s: %v", provider, errs)
 		}
 	}
 	for _, c := range st.checks() {
-		if (c.ID == "hetzner" || c.ID == "linode") && (c.OK || !c.Optional) {
+		if c.ID != "ssh" && !strings.HasSuffix(c.ID, "sys") {
 			t.Errorf("Setup: %+v", c)
+		}
+	}
+	page, _ := webFS.ReadFile("web/app.js")
+	html, _ := webFS.ReadFile("web/index.html")
+	for _, cmd := range []string{"hcloud ", "linode-cli", "Not found on this machine"} {
+		if strings.Contains(string(page)+string(html), cmd) {
+			t.Errorf("the page still speaks of %q", cmd)
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,11 +46,12 @@ type Studio struct {
 	jobs      map[string]*Job
 	current   *Job
 	seq       int
+	quit      chan struct{}   // the page's Quit
 	saved     map[string]bool // files saved by the studio: only their folders are shown
 }
 
 func newStudio(data string) *Studio {
-	return &Studio{data: data, jobs: map[string]*Job{}, saved: map[string]bool{}}
+	return &Studio{data: data, jobs: map[string]*Job{}, saved: map[string]bool{}, quit: make(chan struct{}, 1)}
 }
 
 func (st *Studio) settingsPath() string { return filepath.Join(st.data, "settings.json") }
@@ -88,12 +90,18 @@ func (st *Studio) handler() http.Handler {
 	mux.HandleFunc("POST /api/form", st.authed(st.apiForm))
 	mux.HandleFunc("GET /api/browse", st.authed(st.apiBrowse))
 	mux.HandleFunc("GET /api/site", st.authed(st.apiSite))
+	mux.HandleFunc("GET /api/hetzner", st.authed(st.apiHetzner))
+	mux.HandleFunc("GET /api/linode", st.authed(st.apiLinode))
+	mux.HandleFunc("POST /api/token", st.authed(st.apiToken))
+	mux.HandleFunc("POST /api/quit", st.authed(st.apiQuit))
 	mux.HandleFunc("POST /api/run", st.authed(st.apiRun))
 	mux.HandleFunc("GET /api/job", st.authed(st.apiJob))
 	mux.HandleFunc("POST /api/job/stop", st.authed(st.apiStop))
 	mux.HandleFunc("POST /api/job/close", st.authed(st.apiClose))
 	mux.HandleFunc("POST /api/save", st.authed(st.apiSave))
 	mux.HandleFunc("POST /api/reveal", st.authed(st.apiReveal))
+	mux.HandleFunc("POST /api/published/forget", st.authed(st.apiForget))
+	mux.HandleFunc("POST /api/published/remind", st.authed(st.apiRemind))
 	return st.guard(mux)
 }
 
@@ -222,26 +230,25 @@ func (st *Studio) checks() []Check {
 		}
 		add(id, cmd, true, detail, "")
 	}
-	tool("ssh", "ssh", "sudo apt install openssh-client")
-	// (their id is the host's, as the form names it)
-	for _, h := range []struct{ id, name string }{{"hetzner", "Hetzner Cloud"}, {"linode", "Linode"}} {
-		t := providerTools[h.id]
-		ck := Check{ID: h.id, Label: t.cmd + " (to publish to " + h.name + ")", Optional: true}
-		if p, err := lookPath(t.cmd); err == nil {
-			ck.OK, ck.Detail = true, p
-		} else {
-			ck.Detail, ck.Hint = "not found", t.hint
-		}
-		c = append(c, ck)
-	}
+	tool("ssh", "ssh", sshHint())
 	return c
+}
+
+// sshHint: where ssh comes from, on the system this runs on
+func sshHint() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "Settings, System, Optional features: add “OpenSSH Client”"
+	case "darwin":
+		return "macOS comes with ssh, in /usr/bin: is that on your PATH?"
+	}
+	return "Install your system's OpenSSH client (Debian, Ubuntu: sudo apt install openssh-client; Fedora: sudo dnf install openssh-clients)"
 }
 
 func run(timeout time.Duration, name string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = baseEnv()
 	out, _ := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out))
 }
@@ -288,13 +295,17 @@ func (st *Studio) apiState(w http.ResponseWriter, r *http.Request) {
 		job = st.current.ID
 	}
 	st.mu.Unlock()
+	published := st.loadPublished()
+	for i := range published { // (the file can have been changed by hand)
+		published[i].Form = readForm(published[i].Form)
+	}
 	var form json.RawMessage
 	if b, err := os.ReadFile(st.formPath()); err == nil {
 		form = readForm(b)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": set, "data": st.data, "form": form, "home": home, "saveDir": st.saveDir(),
-		"checks": checks, "missing": missing, "job": job,
+		"checks": checks, "missing": missing, "job": job, "published": published, "tokens": st.tokenSources(),
 		"firmware": map[string]any{"ready": st.firmwareReady(), "release": fwRelease, "commit": fwCommit},
 	})
 }
@@ -389,7 +400,9 @@ func (st *Studio) apiSite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path": p, "files": s.files, "bytes": s.bytes, "more": s.more, "outside": s.outside,
 		"index": isFile(filepath.Join(real, "index.html")), "notFound": isFile(filepath.Join(real, "404.html")),
-		"tooLarge": s.bytes > 700<<20,
+		// (what is packed is a little more than the files: their headers, and the compressed
+		// copies. Above the limit it cannot fit; near it, it may not)
+		"limit": k15.MaxSite, "tooLarge": s.bytes > k15.MaxSite, "nearLimit": s.bytes > k15.MaxSite/10*9,
 	})
 }
 
@@ -472,7 +485,16 @@ func (st *Studio) apiRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.Check {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "title": j.Title, "notes": j.Notes})
+		notes, asks := j.Notes, []Ask{}
+		if p, ok := j.what.(*k15.Publish); ok {
+			r := st.precheck(r.Context(), &f, p)
+			if len(r.errs) > 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"errors": r.errs})
+				return
+			}
+			notes, asks = append(notes, r.notes...), append(asks, r.asks...)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "title": j.Title, "notes": notes, "asks": asks})
 		return
 	}
 	st.mu.Lock()
@@ -551,6 +573,46 @@ func (st *Studio) apiClose(w http.ResponseWriter, r *http.Request) {
 		st.current = nil
 	}
 	st.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// apiQuit: the program ends, as with Ctrl-C. While a job runs it does not, unless asked to
+// stop that
+func (st *Studio) apiQuit(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Stop bool `json:"stop"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	st.mu.Lock()
+	j := st.current
+	st.mu.Unlock()
+	if j != nil && j.view(1<<30).State == "running" && !in.Stop {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": strings.TrimSpace(j.Title + " is still running. " + j.Warning)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	select {
+	case st.quit <- struct{}{}:
+	default: // (it is ending)
+	}
+}
+
+// apiForget: a published site is no longer in the list (nothing is done to its server)
+func (st *Studio) apiForget(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := st.keepPublished(in.Name, nil); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -708,7 +770,7 @@ func (st *Studio) apiReveal(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "only what was saved here")
 		return
 	}
-	if err := openFolder(filepath.Dir(in.Path)); err != nil {
+	if err := openInSystem(filepath.Dir(in.Path)); err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
 	}

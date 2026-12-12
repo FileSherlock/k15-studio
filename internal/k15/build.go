@@ -270,6 +270,30 @@ func (b *Build) X86(e Env) error {
 	return nil
 }
 
+// x86Again: an image X86 has made, with another identity (Cert). The site is packed as it
+// was then, for the name given (a page of port 80 may say it), unless the name is another now
+func (b *Build) x86Again(e Env, packedFor string) error {
+	if err := b.Prepare(); err != nil {
+		return err
+	}
+	if err := b.Gen(e, b.Out); err != nil {
+		return err
+	}
+	if name, err := os.ReadFile(filepath.Join(b.Out, "name")); err != nil {
+		return err
+	} else if string(name) != packedFor {
+		if err := b.PackSite(e, b.Out); err != nil {
+			return err
+		}
+	}
+	for _, step := range []func(Env) error{b.ImageX86, b.DiskX86, b.FinishX86} {
+		if err := step(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Lacks: the names a certificate (the first in the file) is not for
 func Lacks(certPEM string, names []string) []string {
 	c, _ := firstCert(certPEM)

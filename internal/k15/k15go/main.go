@@ -97,9 +97,9 @@ func main() {
 		case "--no-compress":
 			p.Pack.Compress = false
 		case "--rescue":
-			p.Rescue = arg()
+			p.Rescue.Shell = arg()
 		case "--boot":
-			p.Boot = arg()
+			p.Boot.Shell = arg()
 		case "--disk":
 			p.Disk = arg()
 		case "--first":

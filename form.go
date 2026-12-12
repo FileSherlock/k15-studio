@@ -9,10 +9,11 @@ import (
 // What the form last said, kept in form.json for the next start. Only the fields named here
 // are kept, each if it is what it should be: the file can have been changed by hand, or be an
 // older version's. The commands of "my own commands" (rescue, boot) are not among them: people
-// put API tokens into those.
+// put API tokens into those. (A host's API token is not part of the form at all: see tokens.go.) Nor is it kept that a server was said to be a new one ("first"):
+// that is said anew for each publish, or no later one would have the server prove itself.
 var (
-	keptText  = []string{"site", "name", "sans", "ip", "ip6", "host", "hcloudServer", "hcloudKey", "linodeId", "linodeHelper", "linodeK15", "disk", "email", "sshKey", "certDir", "firmwareDir", "hsts", "cache", "headers"}
-	keptFlags = []string{"first", "staging", "compress"}
+	keptText  = []string{"site", "name", "sans", "ip", "ip6", "host", "hcloudServer", "hcloudKey", "linodeId", "linodeHelper", "linodeK15", "hcloudArm", "disk", "email", "sshKey", "certDir", "firmwareDir", "hsts", "cache", "headers"}
+	keptFlags = []string{"staging", "compress"}
 	keptOneOf = map[string][]string{
 		"target":    {"x86", "arm", "rpi4"},
 		"fixed":     {"0", "1"},
