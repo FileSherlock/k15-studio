@@ -299,7 +299,7 @@ func (b *Build) ArmImage(e Env, plat string) error {
 	return nil
 }
 
-// ArmMade: k15-arm's tools/made.py OUT AS ASFLAGS: OUT/made, how the ARM image was made and
+// ArmMade: k15's tools/made.py OUT AS ASFLAGS, as k15-arm's make runs it: OUT/made, how the ARM image was made and
 // what it is without its key. The lines are made.py's, as make writes them at ArmSource with
 // the system it ships: the commit and the assembler that made the systems built in, the
 // defines the system was assembled with (its variant's: what SYSID says); the line that says

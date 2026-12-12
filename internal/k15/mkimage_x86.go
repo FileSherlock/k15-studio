@@ -83,10 +83,9 @@ func summed(sums, b []byte, file string) bool {
 const (
 	x86Magic  = "k15x"
 	x86DVer   = 1
-	x86Rest   = chMax + 1040 // what else a handshake puts in its transcript: the chain may have the rest
-	x86LowMax = 768 << 20    // an image ends below 2 MiB + x86LowMax
-	x86ETagAt = 33           // where pack.py puts a 304's ETag,
-	x86ETagN  = 18           //   and its length
+	x86LowMax = 768 << 20 // an image ends below 2 MiB + x86LowMax
+	x86ETagAt = 33        // where pack.py puts a 304's ETag,
+	x86ETagN  = 18        //   and its length
 	mb2       = 0x200000
 )
 
@@ -98,7 +97,7 @@ type X86SysID struct {
 
 func x86SysID(system []byte) (X86SysID, error) {
 	n := len(system)
-	if n < 0x1000 || n > 0x10000 {
+	if n < 0x1000 {
 		return X86SysID{}, fmt.Errorf("that is no k15 system (its length)")
 	}
 	t := system[n-sysIDLen:]
@@ -109,8 +108,8 @@ func x86SysID(system []byte) (X86SysID, error) {
 		return X86SysID{}, fmt.Errorf("the system's descriptor is version %d, this tool's %d: a mkimage.py of the same commit", t[4], x86DVer)
 	}
 	load, lowMax := binary.LittleEndian.Uint32(t[8:]), binary.LittleEndian.Uint32(t[12:])
-	if t[6] != x86ETagAt || t[7] != x86ETagN || lowMax != x86LowMax || load < 0x100000 || load >= 0x101000 {
-		return X86SysID{}, fmt.Errorf("the system is not one this tool knows (its ETag place, its room, or where it is loaded)")
+	if n > 0x10000 || t[6] != x86ETagAt || t[7] != x86ETagN || lowMax != x86LowMax || load < 0x100000 || load >= 0x101000 {
+		return X86SysID{}, fmt.Errorf("the system is not one this tool knows (its length, its ETag place, its room, or where it is loaded)")
 	}
 	return X86SysID{Flags: t[5], Load: load}, nil
 }
@@ -123,7 +122,7 @@ func X86Variant(flags byte) string {
 		yes bool
 	}{{"NOTSO", flags&fTSO == 0}, {"test options", flags&fTest != 0}, {"DEBUG", flags&fDebug != 0}} {
 		if m.yes {
-			s += ", " + m.n
+			s += " " + m.n
 		}
 	}
 	return s
@@ -160,13 +159,13 @@ func MkImageX86(system []byte, gen, ip, ip6 string) ([]byte, error) {
 	fail := func(f string, a ...any) ([]byte, error) { return nil, fmt.Errorf(f, a...) }
 	if (sid.Flags&fOurIP != 0) != (ip != "") {
 		if sid.Flags&fOurIP != 0 {
-			return fail("this system (%s) has an IPv4 address of its own: give one (-4, make IP=)", X86Variant(sid.Flags))
+			return fail("this system (%s) has an IPv4 address of its own: give one (-4)", X86Variant(sid.Flags))
 		}
 		return fail("this system (%s) asks a DHCP server for its address: no -4 (or the -fixed system)", X86Variant(sid.Flags))
 	}
 	if (sid.Flags&fOurIP6 != 0) != (ip6 != "") {
 		if sid.Flags&fOurIP6 != 0 {
-			return fail("this system (%s) answers on IPv6: give its address (-6, make IP6=)", X86Variant(sid.Flags))
+			return fail("this system (%s) answers on IPv6: give its address (-6)", X86Variant(sid.Flags))
 		}
 		return fail("this system (%s) has no IPv6: no -6 (or the -v6 system)", X86Variant(sid.Flags))
 	}
@@ -202,6 +201,9 @@ func MkImageX86(system []byte, gen, ip, ip6 string) ([]byte, error) {
 	eecert, err := nasmDB(text, "EECERT")
 	if err != nil {
 		return nil, err
+	}
+	if !eeForm(eecert) {
+		return fail("gen.py's EECERT is not EncryptedExtensions and a Certificate message")
 	}
 	if text, err = read("regs.inc"); err != nil {
 		return nil, err
@@ -240,8 +242,8 @@ func MkImageX86(system []byte, gen, ip, ip6 string) ([]byte, error) {
 		return fail("what port 80 says is %d bytes: 1 up to %d (P80=redirect, or a smaller page)", p80, obMax-1)
 	}
 	chain := len(eecert)
-	if chain+x86Rest > transcript {
-		return fail("the certificate chain is %d bytes: no more than %d", chain, transcript-x86Rest)
+	if chain > chainMax {
+		return fail("the certificate chain is %d bytes: no more than %d", chain, chainMax)
 	}
 	// (16 bits each in the descriptor: mkimage.py's struct would not take more)
 	if max(s["A_404"], s["A_405"], s["A_400"]) > 0xffff {
@@ -289,10 +291,12 @@ func checkImageX86(flags byte, load uint32, at int, img []byte) []string {
 		add("the descriptor's zeros are not zeros")
 	}
 	// what memory looks like: where the image ends
-	if low, bssoff := x86Memory(load, total); int64(d.ROLAST) != total-1-int64(at) || int64(d.LOW) != low || int64(d.BSSOFF) != bssoff {
+	low, bssoff := x86Memory(load, total)
+	if int64(d.ROLAST) != total-1-int64(at) || int64(d.LOW) != low || int64(d.BSSOFF) != bssoff {
 		add("ROLAST, LOW, BSSOFF: not where the image ends")
-	} else if low > x86LowMax {
-		add("the image ends %d MiB beyond 2 MiB: no more than %d", low>>20, x86LowMax>>20)
+	}
+	if low > x86LowMax {
+		add("the image is %d MiB: no more than %d", total>>20, (x86LowMax+mb2-int(load))>>20)
 	}
 	// the addresses: those the variant has, and no others
 	if (d.OURIP != 0) != (flags&fOurIP != 0) {
@@ -303,7 +307,7 @@ func checkImageX86(flags byte, load uint32, at int, img []byte) []string {
 		}
 	}
 	has6, want6 := d.IP6 != [16]byte{}, uint16(0)
-	if has6 {
+	if flags&fOurIP6 != 0 {
 		want6 = ip6sum(d.IP6)
 	}
 	if has6 != (flags&fOurIP6 != 0) {
@@ -318,8 +322,8 @@ func checkImageX86(flags byte, load uint32, at int, img []byte) []string {
 	}
 	// the chain: as gen.py makes it, for this key, short enough for the transcript, its buffer
 	chain, ee := int64(d.EECERTLen), int64(at)+dEECERT
-	if chain < 14 || chain > transcript-x86Rest || ee+chain > total {
-		return add("EECERT_LEN %d: 14 up to %d, inside the image", chain, transcript-x86Rest)
+	if chain < 14 || chain > chainMax || ee+chain > total {
+		return add("EECERT_LEN %d: 14 up to %d, inside the image", chain, chainMax)
 	}
 	if err := chainKey(img[ee:ee+chain], img[at+dKey:at+dEECERT]); err != "" {
 		add("%s", err)
@@ -328,8 +332,11 @@ func checkImageX86(flags byte, load uint32, at int, img []byte) []string {
 		add("HS_SHIFT %d, for a chain that takes %d", d.HSShift, hsShift(int(chain)))
 	}
 	// the site: right behind the chain, to the image's end
-	if int64(d.SiteOff) != dEECERT+chain || ee+chain+int64(d.SiteLen) != total {
-		return add("SITE_OFF, SITE_LEN: not the site right behind the chain, to the image's end")
+	if int64(d.SiteOff) != dEECERT+chain {
+		return add("SITE_OFF: not the place right behind the chain")
+	}
+	if ee+chain+int64(d.SiteLen) != total {
+		return add("SITE_LEN: the site does not end where the image does")
 	}
 	return append(bad, checkSite(img[ee+chain:], d.Descriptor, x86ETagAt+x86ETagN)...)
 }
@@ -344,12 +351,13 @@ func LocateX86(img []byte) int {
 			break
 		}
 		p := from + i
-		if p > 0x10000 {
+		if p > 0x10000-sysIDLen {
 			break
 		}
-		at := p + sysIDLen
-		if at <= len(img) && img[p+4] == x86DVer && len(checkImageX86(img[p+5], binary.LittleEndian.Uint32(img[p+8:]), at, img)) == 0 {
-			return at
+		if at := p + sysIDLen; at <= len(img) {
+			if sid, err := x86SysID(img[:at]); err == nil && len(checkImageX86(sid.Flags, sid.Load, at, img)) == 0 {
+				return at
+			}
 		}
 		from = p + 1
 	}
@@ -365,7 +373,10 @@ func VerifyImageX86(system, img []byte) (X86SysID, X86Descriptor, error) {
 		return sid, X86Descriptor{}, err
 	}
 	at := len(system)
-	if len(img) < at || !bytes.Equal(img[:at], system) {
+	if len(img) < at+dEECERT {
+		return sid, X86Descriptor{}, fmt.Errorf("the image is %d bytes: not even the system (%d) and a descriptor and key", len(img), at)
+	}
+	if !bytes.Equal(img[:at], system) {
 		return sid, X86Descriptor{}, fmt.Errorf("the image's first %d bytes are not the system's", at)
 	}
 	if bad := checkImageX86(sid.Flags, sid.Load, at, img); len(bad) > 0 {

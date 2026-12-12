@@ -307,6 +307,7 @@ func (e *logEnv) Exec(cmd *exec.Cmd) error { return cmd.Run() }
 // up: a verified fetch of the site, and of its other names (or one that checks nothing,
 // with --staging)
 func TestUp(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	port := freePort(t)
 	trustOnly(t, ca, port)

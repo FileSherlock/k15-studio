@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// tamper: the images tools/verifytest.py (in k15 and in k15-arm) makes of a good one, whose
+// tamper: the images k15's tools/verifytest.py makes of a good one, whose
 // descriptor is at at and whose SITE_OFF counts from base: in each, one number the system
 // reads through leads where it must not, or the chain or key is not what gen.py makes. None
 // may pass (it returns their names), but "no key" (KEYLESS=1: an image to compare with).

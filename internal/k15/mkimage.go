@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-// ---- k15-arm's tools/mkimage.py SYSTEM GEN IMAGE [-4 IPV4] [-6 IPV6]: an image of a system
+// ---- k15's tools/mkimage.py (with a k15-arm system; mkimage_x86.go: with k15's) SYSTEM GEN IMAGE [-4 IPV4] [-6 IPV6]: an image of a system
 // and a site, the same bytes; and mkimage.py verify SYSTEM IMAGE.
 //
 // A system (k15-arm's make systems) is the code and its constants, the same for every site,
@@ -40,7 +40,7 @@ func sha256hex(b []byte) string {
 // ArmSystem: the system for plat ("hz", "rpi4"), with an IPv4 address of its own or not
 // (DHCP), with IPv6 or not; its name (as k15-arm's make systems calls it) and bytes, which
 // must be what SHA256SUMS says, and say they are that variant made with the defaults alone
-// (k15-arm's mkimage.py shipped: no option of a test, no DEBUG, CRYPTO and TSO as the
+// (mkimage.py shipped: no option of a test, no DEBUG, CRYPTO and TSO as the
 // platform has them)
 func ArmSystem(plat string, fixed, v6 bool) (string, []byte, error) {
 	if plat != "hz" && plat != "rpi4" {
@@ -70,7 +70,7 @@ func shippedArm(name string, system []byte) error {
 	return nil
 }
 
-// armShipped: what a shipped system says it is behind its name (k15-arm's mkimage.py SHIPPED)
+// armShipped: what a shipped system says it is behind its name (mkimage.py: Arm.PLAIN)
 var armShipped = map[string]string{"hz": " CRYPTO TSO", "rpi4": ""}
 
 // ArmSystems: how many systems are built in, every one of them what SHA256SUMS says
@@ -102,7 +102,8 @@ const (
 	// (obMax: pack.go's. What port 80 says may be obMax - 1 bytes at most in an image: the
 	// system finds how much of an answer is built in the low 18 bits of its end)
 	chMax       = 4080                       // a ClientHello's bytes at most
-	transcript  = 0x10000                    // the handshake's transcript
+	transcript  = 0x10000                    // the handshake's transcript: the chain, a ClientHello
+	chainMax    = transcript - chMax - 1040  // and what else a handshake puts there
 	block       = 0x200000                   // start.s: the code's block, the data's blocks,
 	bssToTables = 6 * block                  // four BSS, the card's and the page tables' (x28 to x20: 12 MiB),
 	minTables   = block                      // then the table space: 2 MiB of it at least
@@ -147,15 +148,18 @@ type SysID struct {
 
 func sysID(system []byte) (SysID, error) {
 	n := len(system)
-	if n < 0x1000 || n%8 != 0 {
-		return SysID{}, fmt.Errorf("that is no k15-arm system (its length)")
+	if n < 0x1000 {
+		return SysID{}, fmt.Errorf("that is no k15 system (its length)")
 	}
 	t := system[n-sysIDLen:]
 	if string(t[:4]) != sysMagic {
-		return SysID{}, fmt.Errorf("that is no k15-arm system (no SYSID at its end)")
+		return SysID{}, fmt.Errorf("that is no k15 system (no SYSID at its end)")
 	}
 	if t[4] != dVer {
 		return SysID{}, fmt.Errorf("the system's descriptor is version %d, this tool's %d: a mkimage.py of the same commit", t[4], dVer)
+	}
+	if n%8 != 0 {
+		return SysID{}, fmt.Errorf("that is no k15-arm system (its length)")
 	}
 	return SysID{Flags: t[5], ETagAt: t[6], ETagLen: t[7], Robase: n - int(binary.LittleEndian.Uint32(t[8:])),
 		RAMSZ: binary.LittleEndian.Uint32(t[12:])}, nil
@@ -261,7 +265,10 @@ func peRaw(img []byte) (int, int, bool, error) {
 	return sec + 16, int(binary.LittleEndian.Uint32(img[sec+20:])), true, nil
 }
 
-func chainMax() int { return min(transcript-5120, transcript-chMax-0x200) }
+// eeForm: whether b is EncryptedExtensions and then a Certificate message of its length
+func eeForm(b []byte) bool {
+	return len(b) >= 10 && string(b[:6]) == eeHead && b[6] == 11 && int(b[7])<<16|int(b[8])<<8|int(b[9]) == len(b)-10
+}
 
 // MkImage: mkimage.py SYSTEM GEN [-4 ip] [-6 ip6]: the image's bytes (GEN: where gen.py and
 // pack.py wrote). An error if they do not fit the system, or the system does not take the
@@ -317,7 +324,7 @@ func MkImage(system []byte, gen, ip, ip6 string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(eecert) < 10 || string(eecert[:6]) != eeHead || eecert[6] != 11 || int(eecert[7])<<16|int(eecert[8])<<8|int(eecert[9]) != len(eecert)-10 {
+	if !eeForm(eecert) {
 		return fail("gen.py's EECERT is not EncryptedExtensions and a Certificate message")
 	}
 	if text, err = read("regs.inc"); err != nil {
@@ -356,8 +363,8 @@ func MkImage(system []byte, gen, ip, ip6 string) ([]byte, error) {
 		return fail("what port 80 says is %d bytes: 1 up to %d (P80=redirect, or a smaller page)", p80, obMax-1)
 	}
 	chain := len(eecert)
-	if chain+5120 > transcript || chMax+chain+0x200 > transcript {
-		return fail("the certificate chain is %d bytes: no more than %d", chain, chainMax())
+	if chain > chainMax {
+		return fail("the certificate chain is %d bytes: no more than %d", chain, chainMax)
 	}
 
 	at := len(system) // DESC
@@ -406,11 +413,12 @@ func checkImage(sid SysID, at int, img []byte) []string {
 			break
 		}
 	}
-	if l, b := rolastBssoff(len(img) - robase); d.ROLAST != l || d.BSSOFF != b {
+	rolast, bssoff := rolastBssoff(len(img) - robase)
+	if d.ROLAST != rolast || d.BSSOFF != bssoff {
 		add("ROLAST, BSSOFF: not where the image ends")
 	}
-	if uint64(d.BSSOFF)+bssToTables+minTables > uint64(sid.RAMSZ) {
-		add("too large for the system's memory (BSSOFF %#x, RAMSZ %#x)", d.BSSOFF, sid.RAMSZ)
+	if uint64(bssoff)+bssToTables+minTables > uint64(sid.RAMSZ) {
+		add("the image is %d MiB: too large for the system's memory (%d MiB)", len(img)>>20, sid.RAMSZ>>20)
 	}
 	// the addresses: those the variant has, and no others
 	if (d.OURIP != 0) != (sid.Flags&fOurIP != 0) {
@@ -436,8 +444,8 @@ func checkImage(sid SysID, at int, img []byte) []string {
 	}
 	// the chain: as gen.py makes it, for this key, short enough for the transcript, its buffer
 	chain, ee := int64(d.EECERTLen), int64(at)+dEECERT
-	if chain < 14 || chain > int64(chainMax()) || ee+chain > int64(len(img)) {
-		add("EECERT_LEN %d: 14 up to %d, inside the image", chain, chainMax())
+	if chain < 14 || chain > chainMax || ee+chain > int64(len(img)) {
+		add("EECERT_LEN %d: 14 up to %d, inside the image", chain, chainMax)
 		return bad
 	}
 	if err := chainKey(img[ee:ee+chain], img[at+dKey:at+dEECERT]); err != "" {
@@ -450,7 +458,7 @@ func checkImage(sid SysID, at int, img []byte) []string {
 	site := ee + chain + (8-(ee+chain)%8)%8
 	behind := img[ee+chain : min(site, int64(len(img)))]
 	if int64(robase)+int64(d.SiteOff) != site || bytes.ContainsFunc(behind, func(r rune) bool { return r != 0 }) {
-		add("SITE_OFF: not the 8-aligned place behind the chain (zeros between)")
+		add("SITE_OFF: not the place right behind the chain")
 		return bad
 	}
 	if site+int64(d.SiteLen) != int64(len(img)) {
@@ -464,7 +472,7 @@ func checkImage(sid SysID, at int, img []byte) []string {
 // nothing: it must be what gen.py makes, EncryptedExtensions, then a Certificate message
 // whose every entry is a certificate (DER) without extensions, the first of them for this
 // key (a key of zeros, an image made KEYLESS=1 to compare with, cannot sign: it passes).
-// (mkimage.py's chain_key, in k15 and in k15-arm.)
+// (mkimage.py's chain_key.)
 func chainKey(blob, key []byte) string {
 	u24 := func(b []byte) int { return int(b[0])<<16 | int(b[1])<<8 | int(b[2]) }
 	chain := len(blob)
@@ -510,7 +518,7 @@ func chainKey(blob, key []byte) string {
 // checkSite: what is wrong with the site (its bytes, the image's last) for the descriptor:
 // everything the system reads through a number of the descriptor's or the tables' must lie
 // inside it, so that no number makes it send, compare or read anything else. etag: the bytes
-// a 304 must have for its ETag to be in it. (mkimage.py's check, in k15 and in k15-arm.)
+// a 304 must have for its ETag to be in it. (mkimage.py's check.)
 func checkSite(site []byte, d Descriptor, etag int64) []string {
 	var bad []string
 	add := func(f string, a ...any) []string { bad = append(bad, fmt.Sprintf(f, a...)); return bad }
@@ -588,18 +596,18 @@ func VerifyImage(system, img []byte) (SysID, Descriptor, error) {
 		return sid, Descriptor{}, fmt.Errorf("the image is %d bytes: not even the system (%d) and a descriptor and key", len(img), len(system))
 	}
 	head := append([]byte(nil), img[:len(system)]...)
-	off, ptr, ok, err := peRaw(head)
+	off, ptr, ok, err := peRaw(system)
 	if err != nil {
 		return sid, Descriptor{}, err
 	}
 	if ok {
 		copy(head[off:off+4], system[off:off+4])
-		if int(binary.LittleEndian.Uint32(img[off:])) != len(img)-ptr {
-			return sid, Descriptor{}, fmt.Errorf("the PE header's SizeOfRawData is not the image's")
-		}
 	}
 	if !bytes.Equal(head, system) {
 		return sid, Descriptor{}, fmt.Errorf("the image's first %d bytes are not the system's", len(system))
+	}
+	if ok && int(binary.LittleEndian.Uint32(img[off:])) != len(img)-ptr {
+		return sid, Descriptor{}, fmt.Errorf("the PE header's SizeOfRawData is not the image's")
 	}
 	if bad := checkImage(sid, len(system), img); len(bad) > 0 {
 		return sid, Descriptor{}, fmt.Errorf("the image is the system, but behind it: %s", strings.Join(bad, "; "))

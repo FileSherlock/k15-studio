@@ -38,10 +38,10 @@ address, with the SHA-256 sums their `make systems` gave them:
 - `internal/k15/systems/`: k15-arm's `hz-*` and `rpi4-*`, the same variants.
 
 An image is a system with the descriptor, the key, the certificate chain and the site behind
-it (`tools/mkimage.py`, in k15 and in k15-arm). That, and the rest of what their tools do, is
+it (k15's `tools/mkimage.py`, for both). That, and the rest of what their tools do, is
 done here in Go (`internal/k15`): k15's Makefile, the Python of `tools/` (`gen.py` with
 `ec.py`, `pack.py`, `mkimage.py`, `made.py`, `mkdisk.py`), `./k15 pack` and `./k15 publish`;
-k15-arm's `mkimage.py`, `made.py`, `efidisk.py` and `hz.sh`.
+k15-arm's `efidisk.py` and `hz.sh`.
 
 So no Python, `make`, NASM, `openssl` or `curl` is needed. What it still runs is `ssh`, to
 reach a server: the system's own. Setup in the page says whether it is there.
@@ -59,13 +59,14 @@ compare. Gzip is a port of zlib 1.3.1's deflate at level 9, which is what Python
 uses. Brotli is [andybalholm/brotli](https://github.com/andybalholm/brotli) v1.3.0, which
 at quality 11 and window 22 writes what brotli 1.2.0 does.
 
-It follows k15 and k15-arm as they are at the commits `K15Commit` (`d8f8fe4`) and
-`ArmCommit` (`d44a497`) name, on their main (`internal/k15/versions.go`): their systems, and
-their tools. A new system is `make systems` there and a copy of its `systems/` here (into
-`internal/k15/systems/x86/` for k15, `internal/k15/systems/` for k15-arm); a test says when
-a checkout's systems differ from those built in. The SHA-256 of each k15 tool file the
-port does in Go is in its tests (`internal/k15/versions_test.go`): with a k15 checkout
-whose tools differ, they fail and say which, for what changed to be ported.
+It follows k15 and k15-arm as they are at the commits `K15Commit` (`5227adf`) and
+`ArmCommit` (`a84f03c`) name, on their main (`internal/k15/versions.go`): their systems, and
+their tools. `./release.sh` takes what the two are now: it makes their systems
+(`make systems`), copies them here, writes the commits into `versions.go` and this file, and
+runs the tests; it commits nothing. A test says when a checkout's systems differ from those
+built in. The SHA-256 of each k15 tool file the port does in Go is in its tests
+(`internal/k15/versions_test.go`): where a tool differs, they fail and say which, and
+`release.sh` stops, for what changed to be ported (then: `./release.sh ported`).
 
 Every image is checked as `mkimage.py verify` checks it before it is saved: the system's
 bytes, unchanged (on ARM but for the hz PE header's `SizeOfRawData`), and behind them
@@ -78,13 +79,13 @@ system finds how much of an answer is built in the low 18 bits of its end.
 What differs:
 
 - `made` says on its "packed with:" line that k15-studio packed the site. The rest is
-  what k15's `make` writes at `d8f8fe4`: its commit and assembler are those that made the
-  built-in system (k15 `d8f8fe4`, NASM 3.01), its defines that system's, so
+  what k15's `make` writes at `5227adf`: its commit and assembler are those that made the
+  built-in system (k15 `5227adf`, NASM 3.01), its defines that system's, so
   `tools/repro.sh system MADE` in k15 makes the system again from them; the hashes are the
-  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `d44a497` (GNU as
+  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `a84f03c` (GNU as
   2.46: `make systems` there makes the built-in systems again).
 - A built-in ARM system must say it is the plain variant of its name (no option of a test,
-  no DEBUG, CRYPTO and TSO as its platform has them), as k15-arm's `mkimage.py shipped`
+  no DEBUG, CRYPTO and TSO as its platform has them), as `mkimage.py shipped`
   checks, or it is not used.
 - Publish checks certificates with Go's TLS and x509 in place of openssl. A certificate
   must be for server use, and a name must be in its subjectAltName (no fallback to the
@@ -143,8 +144,8 @@ does. What goes to a server over ssh is k15's own commands, with only checked na
 - with the checkouts beside this one, and Python with `cryptography` for the comparisons
   (`K15=` and `K15ARM=` say where they are): that k15's tools are the ones the port
   follows; the port against them, piece by piece, and whole images and their `made`
-  against `make`; `MkImageX86` and `VerifyImageX86` against k15's `mkimage.py`, and
-  `MkImage` and `VerifyImage` against k15-arm's, for every built-in system (the same bytes;
+  against `make`; `MkImageX86` and `VerifyImageX86` (x86), `MkImage` and `VerifyImage`
+  (ARM) against k15's `mkimage.py`, for every built-in system (the same bytes;
   and what both refuse, and why, in the same words, tampered images among it); `MkDisk`
   against `mkdisk.py` on the same images; and the built-in systems against those the
   checkouts' `make systems` made, and against what k15-arm's `make` assembles;
@@ -193,7 +194,7 @@ Done: the Go program, the local page with its one-time token, getting the image 
 machine (x86-64 and ARM64 servers, the Pi 4's SD card), all of k15's and k15-arm's tools
 in Go, byte-identical (no Python, make, openssl or curl), and the ready-made systems for
 all three, built in: no checkout and no assembler is needed for any of them. k15
-(`d8f8fe4`) and k15-arm (`d44a497`) each build a system once (`make systems`) that reads
+(`5227adf`) and k15-arm (`a84f03c`) each build a system once (`make systems`) that reads
 the site, certificate and key behind it at start. Not yet: a run on macOS or Windows (it
 builds for them, and nothing it does to make an image needs a program; publishing needs
 their `ssh`). A checkout made by git for Windows has the same files (`.gitattributes`: LF,

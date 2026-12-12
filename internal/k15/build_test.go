@@ -73,6 +73,7 @@ var x86Cases = []buildCase{
 // file it makes the same bytes; the system make assembles is the one built in (and Go runs
 // no program for it).
 func TestX86AgainstMake(t *testing.T) {
+	t.Parallel()
 	k15 := k15Checkout(t)
 	need(t, "make", "nasm")
 	for _, c := range x86Cases {

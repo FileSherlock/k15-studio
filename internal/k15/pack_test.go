@@ -161,6 +161,7 @@ func sameFiles(t testing.TB, a, b string, names ...string) {
 }
 
 func TestPackAgainstPython(t *testing.T) {
+	t.Parallel()
 	k15 := k15Checkout(t)
 	for _, c := range packCases {
 		t.Run(c.name, func(t *testing.T) {
