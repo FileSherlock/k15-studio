@@ -106,7 +106,7 @@ func TestX86AgainstMake(t *testing.T) {
 
 func TestCheckTools(t *testing.T) {
 	k15 := k15Checkout(t)
-	if err := CheckTools(k15, "", ToolsX86Build); err != nil {
+	if err := CheckTools(k15, ToolsX86Build); err != nil {
 		t.Skipf("this k15 is not the one k15-studio follows: %v", err)
 	}
 	dir := t.TempDir()
@@ -117,7 +117,7 @@ func TestCheckTools(t *testing.T) {
 		}
 		write(t, filepath.Join(dir, f), b)
 	}
-	err := CheckTools(dir, "", ToolsX86Build)
+	err := CheckTools(dir, ToolsX86Build)
 	if err == nil || !strings.Contains(err.Error(), "k15/tools/pack.py") || strings.Contains(err.Error(), "gen.py") {
 		t.Fatalf("a changed pack.py: %v", err)
 	}

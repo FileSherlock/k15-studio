@@ -29,8 +29,7 @@ import (
 )
 
 func main() {
-	k15Flag := flag.String("k15", "", "the k15 checkout (default: $K15, or k15 beside this program, the working folder or ~/code)")
-	armFlag := flag.String("k15-arm", "", "the k15-arm checkout (default: $K15_ARM, or k15-arm beside ...)")
+	k15Flag := flag.String("k15", "", "the k15 checkout, for x86-64 (default: $K15, or k15 beside this program, the working folder or ~/code)")
 	dataFlag := flag.String("data", "", "where builds, certificates and firmware are kept (default: ~/.local/share/k15-studio)")
 	noOpen := flag.Bool("no-browser", false, "print the page's address instead of opening a browser")
 	flag.Parse()
@@ -46,11 +45,6 @@ func main() {
 		st.settings.K15 = absPath(*k15Flag)
 	} else if !isK15(st.settings.K15) {
 		st.settings.K15 = findCheckout("K15", "k15", isK15)
-	}
-	if *armFlag != "" {
-		st.settings.K15Arm = absPath(*armFlag)
-	} else if !isK15Arm(st.settings.K15Arm) {
-		st.settings.K15Arm = findCheckout("K15_ARM", "k15-arm", isK15Arm)
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -178,11 +172,6 @@ func isDir(p string) bool {
 func isK15(dir string) bool {
 	return dir != "" && isFile(filepath.Join(dir, "k15")) && isFile(filepath.Join(dir, "tools", "pack.py")) &&
 		isFile(filepath.Join(dir, "src", "os.asm"))
-}
-
-func isK15Arm(dir string) bool {
-	return dir != "" && isFile(filepath.Join(dir, "Makefile")) && isFile(filepath.Join(dir, "tools", "efidisk.py")) &&
-		isFile(filepath.Join(dir, "tools", "hz.sh")) && isFile(filepath.Join(dir, "src", "os.s"))
 }
 
 // findCheckout looks for a checkout named name: in $env, beside this program, beside and in

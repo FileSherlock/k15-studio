@@ -26,8 +26,7 @@ import (
 var webFS embed.FS
 
 type Settings struct {
-	K15     string `json:"k15"`
-	K15Arm  string `json:"k15arm"`
+	K15     string `json:"k15"` // (x86 alone: ARM's systems are built in)
 	SaveDir string `json:"saveDir"`
 }
 
@@ -170,9 +169,9 @@ type Check struct {
 var needs = map[string][]string{
 	"x86/build":   {"k15", "k15ver", "nasm"},
 	"x86/publish": {"k15", "k15ver", "nasm", "ssh"},
-	"arm/build":   {"k15", "k15ver", "k15arm", "armver", "aarch64"},
-	"arm/deploy":  {"k15", "k15ver", "k15arm", "armver", "aarch64", "ssh"},
-	"rpi4/build":  {"k15", "k15ver", "k15arm", "armver", "aarch64"},
+	"arm/build":   {"armsys"},
+	"arm/deploy":  {"armsys", "ssh"},
+	"rpi4/build":  {"armsys"},
 }
 
 func (st *Studio) checks() []Check {
@@ -184,7 +183,12 @@ func (st *Studio) checks() []Check {
 		c = append(c, Check{ID: id, Label: label, OK: ok, Detail: detail, Hint: hint})
 	}
 	add("k15", "k15 checkout", isK15(set.K15), orDefault(set.K15, "not found"), "git clone https://github.com/FileSherlock/k15, then set its folder here")
-	add("k15arm", "k15-arm checkout", isK15Arm(set.K15Arm), orDefault(set.K15Arm, "not found"), "the k15-arm checkout, for ARM servers and the Raspberry Pi")
+	// ARM servers and the Pi: k15-arm's systems, built into this program (no checkout, no assembler)
+	if n, err := k15.ArmSystems(); err != nil {
+		add("armsys", "k15-arm systems", false, err.Error(), "a k15-studio built from a whole checkout")
+	} else {
+		add("armsys", "k15-arm systems", true, fmt.Sprintf("built in: %d, from k15-arm %s", n, k15.ArmCommit), "")
+	}
 	// what k15-studio does in Go is what these versions of k15's tools do: it makes nothing
 	// with others
 	version := func(id, label, dir, repo, commit string, ok bool) {
@@ -193,18 +197,13 @@ func (st *Studio) checks() []Check {
 			return
 		}
 		at := orDefault(firstLine(run(2*time.Second, "git", "-C", dir, "rev-parse", "--short", "HEAD")), "?")
-		k15dir, armdir := dir, ""
-		if repo == "k15-arm" {
-			k15dir, armdir = "", dir
-		}
-		if err := k15.CheckTools(k15dir, armdir, k15.ToolFiles(repo)); err != nil {
+		if err := k15.CheckTools(dir, k15.ToolFiles(repo)); err != nil {
 			add(id, label, false, "at "+at+": its tools are not the ones k15-studio follows", "git -C "+dir+" checkout "+commit+" (k15-studio does in Go what "+repo+" does at "+commit+")")
 			return
 		}
 		add(id, label, true, "at "+at+": its tools are the ones k15-studio follows (as at "+commit+")", "")
 	}
 	version("k15ver", "k15's tools", set.K15, "k15", k15.K15Commit, isK15(set.K15))
-	version("armver", "k15-arm's tools", set.K15Arm, "k15-arm", k15.ArmCommit, isK15Arm(set.K15Arm))
 	tool := func(id, cmd, hint string, versionArgs ...string) {
 		p, err := exec.LookPath(cmd)
 		if err != nil {
@@ -221,15 +220,6 @@ func (st *Studio) checks() []Check {
 	}
 	tool("nasm", "nasm", "sudo apt install nasm (k15 is checked with NASM 3.01)", "-v")
 	tool("ssh", "ssh", "sudo apt install openssh-client")
-	// the ARM assembler: k15-arm's own (toolchain/usr), or the system's
-	own := filepath.Join(set.K15Arm, "toolchain", "usr", "bin", "aarch64-linux-gnu-as")
-	if set.K15Arm != "" && isFile(own) {
-		add("aarch64", "AArch64 binutils", true, filepath.Dir(own), "")
-	} else if p, err := exec.LookPath("aarch64-linux-gnu-as"); err == nil {
-		add("aarch64", "AArch64 binutils", true, filepath.Dir(p), "")
-	} else {
-		add("aarch64", "AArch64 binutils", false, "not found", "sudo apt install binutils-aarch64-linux-gnu")
-	}
 	if p, err := exec.LookPath("hcloud"); err == nil {
 		add("hcloud", "hcloud (optional)", true, p, "")
 	} else {
@@ -307,12 +297,9 @@ func (st *Studio) apiSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	errs := formErrors{}
-	k15, arm, save := absPath(strings.TrimSpace(in.K15)), absPath(strings.TrimSpace(in.K15Arm)), absPath(strings.TrimSpace(in.SaveDir))
+	k15, save := absPath(strings.TrimSpace(in.K15)), absPath(strings.TrimSpace(in.SaveDir))
 	if k15 != "" && !isK15(k15) {
 		errs["k15"] = "No k15 checkout there (it has ./k15, tools/pack.py and src/os.asm)."
-	}
-	if arm != "" && !isK15Arm(arm) {
-		errs["k15arm"] = "No k15-arm checkout there (it has a Makefile, tools/hz.sh and src/os.s)."
 	}
 	if save != "" && !isDir(save) {
 		errs["saveDir"] = "That folder is not there."
@@ -322,7 +309,7 @@ func (st *Studio) apiSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.mu.Lock()
-	st.settings = Settings{K15: k15, K15Arm: arm, SaveDir: save}
+	st.settings = Settings{K15: k15, SaveDir: save}
 	err := st.saveSettings()
 	st.mu.Unlock()
 	if err != nil {

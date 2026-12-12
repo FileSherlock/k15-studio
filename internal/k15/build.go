@@ -13,7 +13,7 @@ import (
 	"sync"
 )
 
-// Env: where a job tells what it does, and runs the programs it needs (NASM, GNU as, ssh):
+// Env: where a job tells what it does, and runs the programs it needs (NASM, ssh):
 // Exec runs a command as the caller set it up (its input and output), and stops it when the
 // job is stopped; Context is done then too
 type Env interface {
@@ -82,15 +82,15 @@ func shellLine(args []string) string {
 
 // Build: one image, and what it is made of. Paths are absolute.
 type Build struct {
-	K15, Arm string // the checkouts
-	Out      string // where it is made (make's B)
-	Cert     string // the server's identity (CERT): made there if it is not
-	OwnCert  bool   // Cert is a folder of the user's: read, and changed in no way
-	Site     string
-	Name     string
-	SANs     []string
-	IP, IP6  string
-	Pack     PackOptions
+	K15     string // the k15 checkout (x86: its source is assembled; ARM needs none)
+	Out     string // where it is made (make's B)
+	Cert    string // the server's identity (CERT): made there if it is not
+	OwnCert bool   // Cert is a folder of the user's: read, and changed in no way
+	Site    string
+	Name    string
+	SANs    []string
+	IP, IP6 string
+	Pack    PackOptions
 }
 
 // Headers: HEADERS as the k15 tool hands it on (each line and ";;")
@@ -102,9 +102,10 @@ func Headers(lines []string) string {
 	return b.String()
 }
 
-// Prepare: the build's folder and the certificate's, for their owner's eyes only
+// Prepare: the build's folder and the certificate's, for their owner's eyes only (which:
+// the k15 checkout's tools it follows, for x86; none for ARM)
 func (b *Build) Prepare(which []string) error {
-	if err := CheckTools(b.K15, b.Arm, which); err != nil {
+	if err := CheckTools(b.K15, which); err != nil {
 		return err
 	}
 	for _, d := range b.ours() {

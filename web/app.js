@@ -547,7 +547,6 @@ function renderChecks() {
 $("#setupBtn").addEventListener("click", async () => {
   await refreshState();
   $("#setK15").value = state.settings.k15 || "";
-  $("#setArm").value = state.settings.k15arm || "";
   $$("#setup .err").forEach(e => { e.textContent = ""; });
   renderChecks();
   $("#setup").showModal();
@@ -556,7 +555,7 @@ $("#setupCancel").addEventListener("click", () => $("#setup").close());
 $("#setupSave").addEventListener("click", async () => {
   $$("#setup .err").forEach(e => { e.textContent = ""; });
   const r = await api("POST", "/api/settings", {
-    k15: $("#setK15").value, k15arm: $("#setArm").value, saveDir: state.settings.saveDir || "",
+    k15: $("#setK15").value, saveDir: state.settings.saveDir || "",
   });
   if (!r.ok) {
     if (r.data.errors) showErrors(r.data.errors, $("#setup"));
@@ -658,7 +657,7 @@ $("#browsePick").addEventListener("click", () => pick(browseAt));
   fillForm(saved());
   form.hidden = false;
   renderState();
-  if (state.checks.some(c => !c.ok && (c.id === "k15" || c.id === "k15arm"))) $("#setupBadge").hidden = false;
+  if (state.checks.some(c => !c.ok && (c.id === "k15" || c.id === "armsys"))) $("#setupBadge").hidden = false;
   if ($("#site").value) siteInfo();
   if (state.job) showJob(state.job);
 })();

@@ -336,22 +336,14 @@
 <dialog id="setup">
   <form method="dialog" class="dialog-body" id="setupForm">
     <h2>Setup</h2>
-    <p class="help">k15-studio builds from the sources of the k15 and k15-arm checkouts on this machine. Their tools' work (packing, certificates, disks, publishing) it does itself: besides the checkouts it needs only NASM, the AArch64 binutils and ssh.</p>
+    <p class="help">For ARM servers and the Raspberry Pi nothing is needed: k15-arm's systems are built into k15-studio. For x86-64 it builds from the sources of the k15 checkout on this machine, with NASM. Its tools' work (packing, certificates, disks, publishing) it does itself; to reach a server it uses ssh.</p>
     <div class="field">
-      <label for="setK15">k15 checkout</label>
+      <label for="setK15">k15 checkout <span class="opt">for x86-64</span></label>
       <div class="row">
         <input id="setK15" type="text" autocomplete="off" spellcheck="false">
         <button type="button" class="secondary" data-browse="setK15">Browse…</button>
       </div>
       <p class="err" data-err="k15"></p>
-    </div>
-    <div class="field">
-      <label for="setArm">k15-arm checkout <span class="opt">for ARM servers and the Pi</span></label>
-      <div class="row">
-        <input id="setArm" type="text" autocomplete="off" spellcheck="false">
-        <button type="button" class="secondary" data-browse="setArm">Browse…</button>
-      </div>
-      <p class="err" data-err="k15arm"></p>
     </div>
     <table class="checks">
       <tbody id="checks"></tbody>

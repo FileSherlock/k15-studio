@@ -13,7 +13,7 @@ import (
 	"github.com/FileSherlock/k15-studio/internal/k15"
 )
 
-// a studio with checkouts that look like k15's and k15-arm's, and a site
+// a studio with a checkout that looks like k15's, and a site
 func testStudio(t *testing.T) (*Studio, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -23,12 +23,9 @@ func testStudio(t *testing.T) (*Studio, string) {
 			t.Fatal(err)
 		}
 	}
-	k15, arm := filepath.Join(root, "k15"), filepath.Join(root, "k15-arm")
+	k15 := filepath.Join(root, "k15")
 	for _, p := range []string{"k15", "tools/pack.py", "src/os.asm"} {
 		touch(filepath.Join(k15, p))
-	}
-	for _, p := range []string{"Makefile", "tools/efidisk.py", "tools/hz.sh", "src/os.s"} {
-		touch(filepath.Join(arm, p))
 	}
 	site := filepath.Join(root, "my site")
 	touch(filepath.Join(site, "index.html"))
@@ -37,7 +34,7 @@ func testStudio(t *testing.T) (*Studio, string) {
 		t.Fatal(err)
 	}
 	st := newStudio(data)
-	st.settings = Settings{K15: k15, K15Arm: arm}
+	st.settings = Settings{K15: k15}
 	return st, site
 }
 
@@ -84,10 +81,16 @@ func TestPlanRefuses(t *testing.T) {
 			t.Errorf("%s: not refused (%v)", field, errs)
 		}
 	}
-	// no checkout: said so
+	// no checkout: said so for x86; ARM and the Pi need none (their systems are built in)
 	st.settings.K15 = ""
 	if _, errs := st.plan(ptr(good())); errs["setup"] == "" {
 		t.Error("no k15 checkout, and nothing said")
+	}
+	for _, f := range []Form{{Target: "arm", Action: "build", Site: site, Name: "example.org", CertMode: "private"},
+		{Target: "rpi4", Site: site, Name: "example.org", CertMode: "private"}} {
+		if _, errs := st.plan(&f); errs != nil {
+			t.Errorf("%s without a checkout: %v", f.Target, errs)
+		}
 	}
 }
 
@@ -95,7 +98,7 @@ func ptr[T any](v T) *T { return &v }
 
 func TestPlanJobs(t *testing.T) {
 	st, site := testStudio(t)
-	k15dir, arm := st.settings.K15, st.settings.K15Arm
+	k15dir := st.settings.K15
 
 	// x86, an image: every option as the k15 tool has it; the site's path as it is (a blank)
 	j, errs := st.plan(&Form{Target: "x86", Action: "build", Site: site, Name: "example.org",
@@ -105,7 +108,7 @@ func TestPlanJobs(t *testing.T) {
 		t.Fatal(errs)
 	}
 	b := j.what.(*k15.Build)
-	want := k15.Build{K15: k15dir, Arm: arm, Out: b.Out, Cert: b.Cert, Site: site, Name: "example.org", SANs: []string{"www.example.org"},
+	want := k15.Build{K15: k15dir, Out: b.Out, Cert: b.Cert, Site: site, Name: "example.org", SANs: []string{"www.example.org"},
 		IP: "192.0.2.5", IP6: "2001:db8::5",
 		Pack: k15.PackOptions{P80: "page", HSTS: "31536000", Cache: "600", Headers: "X-A: 'b' $c;;X-D: e;;", Compress: false}}
 	if !reflect.DeepEqual(*b, want) {
@@ -141,7 +144,7 @@ func TestPlanJobs(t *testing.T) {
 	if errs != nil {
 		t.Fatal(errs)
 	}
-	if b := j.what.(*k15.Build); b.Arm != arm || b.IP != "" || b.Pack.Headers != "X-A: b;;X-C: d;;" || b.Pack.P80 != "redirect" || !b.Pack.Compress ||
+	if b := j.what.(*k15.Build); b.IP != "" || b.Pack.Headers != "X-A: b;;X-C: d;;" || b.Pack.P80 != "redirect" || !b.Pack.Compress ||
 		!strings.Contains(b.Out, "arm64-") || len(j.Steps) != 4 {
 		t.Errorf("ARM: %+v", b)
 	}

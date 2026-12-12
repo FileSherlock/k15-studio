@@ -442,7 +442,7 @@ func (m *machine) certNew(csr, dst string) error {
 
 // Run: k15 publish SITE HOST -n NAME ...
 func (p *Publish) Run(e Env) error {
-	if err := CheckTools(p.K15, p.Arm, ToolsX86Publish); err != nil {
+	if err := CheckTools(p.K15, ToolsX86Publish); err != nil {
 		return err
 	}
 	if p.Name == "" {
@@ -862,12 +862,9 @@ func (h *HZ) ssh(e Env, command string, in io.Reader) error {
 	return err
 }
 
-// Run: the image built (make PLAT=hz), copied to the server, loaded and started with kexec;
+// Run: the image made (make PLAT=hz), copied to the server, loaded and started with kexec;
 // then until it answers there
 func (h *HZ) Run(e Env) error {
-	if err := h.Build.Prepare(ToolsArmDeploy); err != nil {
-		return err
-	}
 	if err := h.Build.ARM(e, "hz", false); err != nil {
 		return err
 	}

@@ -136,7 +136,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	st.mu.Lock()
 	set := st.settings
 	st.mu.Unlock()
-	k15dir, arm := set.K15, set.K15Arm
+	k15dir := set.K15
 
 	switch f.Target {
 	case "x86":
@@ -153,11 +153,9 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		errs["target"] = "Choose a system."
 		return nil, errs
 	}
-	if !isK15(k15dir) {
+	// (x86 is assembled from the k15 checkout; ARM's systems are built into this program)
+	if f.Target == "x86" && !isK15(k15dir) {
 		errs["setup"] = "The k15 checkout is not found: set it under Setup."
-	}
-	if f.Target != "x86" && !isK15Arm(arm) {
-		errs["setup"] = "The k15-arm checkout is not found: set it under Setup."
 	}
 
 	// the site
@@ -335,7 +333,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 
 	// what every image is made of
 	cache = orDefault(cache, "600")
-	b := k15.Build{K15: k15dir, Arm: arm, Cert: cert, OwnCert: f.CertMode == "own", Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
+	b := k15.Build{K15: k15dir, Cert: cert, OwnCert: f.CertMode == "own", Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
 		Pack: k15.PackOptions{P80: p80, HSTS: hsts, Cache: cache, Headers: k15.Headers(headers), Compress: !f.NoCompress}}
 	s := slug(f.Name)
 	where := "on the address it gets by DHCP"
@@ -350,18 +348,19 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		}
 		return nil
 	}
-	// the steps of an ARM image (k15-arm's make PLAT=...), and of its disk
-	armSteps := func(b *k15.Build, plat string, tools []string) []Step {
+	// the steps of an ARM image (k15-arm's make PLAT=...: the system for it is built into this
+	// program, and the site goes behind it), and of its disk
+	armSteps := func(b *k15.Build, plat string) []Step {
 		return []Step{
-			{Title: "Check the checkouts, prepare " + b.Out, Func: func(j *Job) error { return b.Prepare(tools) }},
-			{Title: "Certificate, site, and what the image includes of them (gen, pack, inc, ecgen)", Func: func(j *Job) error {
+			{Title: "Prepare " + b.Out, Func: func(j *Job) error { return b.Prepare(nil) }},
+			{Title: "The certificate and the site (gen, pack)", Func: func(j *Job) error {
 				if err := b.ArmGen(j); err != nil {
 					return err
 				}
 				return b.ArmPack(j)
 			}},
-			{Title: "Assemble the image (GNU as, ld, objcopy; PLAT=" + plat + ")", Func: func(j *Job) error {
-				if err := b.ArmAssemble(j, plat); err != nil {
+			{Title: "The image: the " + plat + " system, and behind it the site, the chain and the key (mkimage)", Func: func(j *Job) error {
+				if err := b.ArmImage(j, plat); err != nil {
 					return err
 				}
 				return b.Seal()
@@ -409,7 +408,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		b.Out = filepath.Join(st.data, "builds", "arm64-"+s)
 		j.what = b
 		j.Title = "Disk image for " + f.Name + " (ARM64 server)"
-		j.Steps = append(armSteps(b, "hz", k15.ToolsArmBuild),
+		j.Steps = append(armSteps(b, "hz"),
 			Step{Title: "Make the disk UEFI starts it from (efidisk)", Func: func(j *Job) error { return b.ArmDisk(j) }})
 		j.results = func() []Result {
 			r := []Result{
@@ -426,7 +425,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.what = h
 		j.Title = "Start " + f.Name + " on " + host + " (ARM64)"
 		j.Warning = "Stopping now can leave the server between Debian and k15: a reset of the server brings Debian back."
-		j.Steps = append(armSteps(&h.Build, "hz", k15.ToolsArmDeploy),
+		j.Steps = append(armSteps(&h.Build, "hz"),
 			Step{Title: "Copy it to the server and start it there with kexec (as hz.sh deploy does)", Func: func(j *Job) error { return h.Send(j) }},
 			Step{Title: "Wait for it to answer with its certificate", Func: func(j *Job) error { return h.WaitServes(j) }})
 		j.results = func() []Result {
@@ -451,7 +450,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 				return err
 			}},
 		}
-		j.Steps = append(j.Steps, armSteps(b, "rpi4", k15.ToolsArmBuild)...)
+		j.Steps = append(j.Steps, armSteps(b, "rpi4")...)
 		j.Steps = append(j.Steps, Step{Title: "Make the SD card image", Func: func(j *Job) error {
 			out := b.Out
 			kernel, err := os.ReadFile(filepath.Join(out, "kernel8.img"))

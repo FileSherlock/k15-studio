@@ -4,283 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"hash/crc32"
-	"math/big"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
-	"strings"
 	"unicode/utf16"
 )
-
-// ---- k15-arm's tools/inc.py IN OUT: a NASM include of data and numbers, as GNU as reads it
-
-const (
-	incName = `[A-Za-z_.][\w.]*`
-	incStr  = `"[^"]*"|'[^']*'`
-)
-
-var (
-	incLine  = regexp.MustCompile(`^((?:` + incStr + `|[^;"'])*)(?:;(.*))?$`)
-	incStrRe = regexp.MustCompile(incStr)
-	incOnly  = regexp.MustCompile(`^(?:` + incStr + `)$`)
-	incParts = regexp.MustCompile(`(?:` + incStr + `|[^,"'])+|,`)
-	incForms = []struct {
-		re   *regexp.Regexp
-		form func(m []string) (string, error)
-	}{
-		{regexp.MustCompile(`(?i)^global\s+(` + incName + `(?:\s*,\s*` + incName + `)*)$`), func(m []string) (string, error) { return ".globl " + m[1], nil }},
-		{regexp.MustCompile(`(?i)^%assign\s+(` + incName + `)\s+(.+)$`), func(m []string) (string, error) {
-			e, err := incExpr(m[2])
-			return ".set " + m[1] + ", " + e, err
-		}},
-		{regexp.MustCompile(`(?i)^(` + incName + `)\s+equ\s+(.+)$`), func(m []string) (string, error) {
-			e, err := incExpr(m[2])
-			return ".equ " + m[1] + ", " + e, err
-		}},
-		{regexp.MustCompile(`(?i)^align\s+([^,]+)$`), func(m []string) (string, error) {
-			e, err := incExpr(m[1])
-			return ".balign " + e, err
-		}},
-		{regexp.MustCompile(`(?i)^(` + incName + `):$`), func(m []string) (string, error) { return m[1] + ":", nil }},
-		{regexp.MustCompile(`(?i)^(?:(` + incName + `):?\s+)?(d[bwdq])\s+(.+)$`), func(m []string) (string, error) {
-			d, err := incData(strings.ToLower(m[2]), m[3])
-			if m[1] != "" {
-				d = m[1] + ": " + d
-			}
-			return d, err
-		}},
-	}
-	errInc = errors.New("neither data nor a number")
-)
-
-func isWord(c byte) bool {
-	return c == '_' || '0' <= c && c <= '9' || isASCIILetter(c) || c >= 0x80
-}
-
-// incExpr: a number as NASM writes it: `$` (where we are) is `.`
-func incExpr(e string) (string, error) {
-	if incStrRe.MatchString(e) {
-		return "", errInc
-	}
-	e = pyStrip(e)
-	b := []byte(e)
-	out := make([]byte, len(b))
-	copy(out, b)
-	for i, c := range b {
-		if c != '$' {
-			continue
-		}
-		before := i > 0 && (isWord(b[i-1]) || b[i-1] == '$' || b[i-1] == '.')
-		after := i+1 < len(b) && (isWord(b[i+1]) || b[i+1] == '$')
-		if !before && !after {
-			out[i] = '.'
-		}
-	}
-	return string(out), nil
-}
-
-var asData = map[string]string{"db": ".byte", "dw": ".hword", "dd": ".long", "dq": ".quad"}
-
-func incData(d, operands string) (string, error) {
-	parts := incParts.FindAllString(operands, -1)
-	if len(parts)%2 == 0 {
-		return "", errInc
-	}
-	for i := 0; i < len(parts); i += 2 {
-		if parts[i] == "," {
-			return "", errInc
-		}
-	}
-	var out, run []string
-	for i := 0; i < len(parts); i += 2 {
-		op := pyStrip(parts[i])
-		switch {
-		case d == "db" && incOnly.MatchString(op):
-			if len(run) > 0 {
-				out = append(out, ".byte "+strings.Join(run, ","))
-			}
-			out = append(out, `.ascii "`+strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(op[1:len(op)-1])+`"`)
-			run = nil
-		case op == "" || strings.Contains(op, "$"):
-			return "", errInc
-		default:
-			e, err := incExpr(op)
-			if err != nil {
-				return "", err
-			}
-			run = append(run, e)
-		}
-	}
-	if len(run) > 0 {
-		out = append(out, asData[d]+" "+strings.Join(run, ","))
-	}
-	return strings.Join(out, "; "), nil
-}
-
-func incConvert(line string) (string, error) {
-	l := pyStrip(line)
-	m := incLine.FindStringSubmatchIndex(l)
-	if m == nil {
-		return "", errInc
-	}
-	said, comment := pyStrip(l[m[2]:m[3]]), ""
-	if m[4] >= 0 { // (a comment, if only a ;)
-		comment = "//" + l[m[4]:m[5]]
-	}
-	if said != "" {
-		found := false
-		for _, f := range incForms {
-			if g := f.re.FindStringSubmatch(said); g != nil {
-				s, err := f.form(g)
-				if err != nil {
-					return "", err
-				}
-				said, found = s, true
-				break
-			}
-		}
-		if !found {
-			return "", errInc
-		}
-	}
-	return pyStrip(said + " " + comment), nil
-}
-
-// Inc: inc.py IN OUT (OUT for no more eyes than IN is)
-func Inc(src, dst string) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	text := strings.ReplaceAll(strings.ReplaceAll(latin1(data), "\r\n", "\n"), "\r", "\n")
-	lines := strings.SplitAfter(text, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	out := []string{"// " + filepath.Base(src) + " as GNU as reads it (tools/inc.py)"}
-	for n, line := range lines {
-		s, err := incConvert(line)
-		if err != nil {
-			l := []rune(pyStrip(line))
-			return fmt.Errorf("inc.py: %s:%d: neither data nor a number: %s", src, n+1, string(l[:min(60, len(l))]))
-		}
-		out = append(out, s)
-	}
-	fi, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	enc := []rune(strings.Join(out, "\n") + "\n")
-	b := make([]byte, len(enc))
-	for i, r := range enc {
-		if r > 0xff {
-			return errors.New("inc.py: not latin-1")
-		}
-		b[i] = byte(r)
-	}
-	if err := os.WriteFile(dst, b, fi.Mode().Perm()); err != nil {
-		return err
-	}
-	cur, err := os.Stat(dst)
-	if err != nil {
-		return err
-	}
-	return os.Chmod(dst, cur.Mode().Perm()&fi.Mode().Perm())
-}
-
-// ---- k15-arm's tools/ecgen.py K15 OUT REGS: the curve machine's programs (the same every
-// time: data/arm-ec.inc) and what `ecinit` reads, the private key among it (regs.inc)
-
-var armRegsRe = regexp.MustCompile(`(?m)^(\w+): db ([\d,]+)$`)
-
-// armPrograms: the programs' bytes, in the image's order (what X_... of ec.inc say)
-func armPrograms() []byte {
-	var img []byte
-	for _, line := range strings.Split(string(dataFile("arm-ec.inc")), "\n") {
-		if !strings.HasPrefix(line, "X_") {
-			continue
-		}
-		_, list, ok := strings.Cut(line, ": .byte ")
-		if !ok {
-			continue
-		}
-		for _, n := range strings.Split(list, ",") {
-			v, _ := strconv.Atoi(n)
-			img = append(img, byte(v))
-		}
-	}
-	return img
-}
-
-func leNum(b []byte) *big.Int {
-	r := make([]byte, len(b))
-	for i := range b {
-		r[len(b)-1-i] = b[i]
-	}
-	return new(big.Int).SetBytes(r)
-}
-
-// ECGen: ecgen.py K15 OUT REGS
-func ECGen(out, regs string) error {
-	text, err := os.ReadFile(regs)
-	if err != nil {
-		return err
-	}
-	db := map[string][]byte{}
-	for _, m := range armRegsRe.FindAllStringSubmatch(string(text), -1) {
-		var b []byte
-		for _, n := range strings.Split(m[2], ",") {
-			v, err := strconv.Atoi(n)
-			if err != nil || v > 255 {
-				return errors.New("ecgen: regs.inc")
-			}
-			b = append(b, byte(v))
-		}
-		db[m[1]] = b
-	}
-	if len(db["REGC"]) != 64 || len(db["NLOW"]) != 24 || len(db["EDC"]) != 128 {
-		return errors.New("ecgen: regs.inc is not what gen.py writes")
-	}
-	img := armPrograms()
-	z := leNum(img[:32])
-	if mod(z, p256).Sign() == 0 {
-		return errors.New("ecgen: the programs' first bytes")
-	}
-	z = mul(z, inv(bigR, p256)) // (in Montgomery's form, as all of P-256 is: z / R)
-	gx, gy := leNum(db["REGC"][:32]), leNum(db["REGC"][32:])
-	z2 := mul(z, z)
-	regc := append(le(mod(mul(gx, z2), p256), 32), le(mod(mul(gy, mul(z2, z)), p256), 32)...)
-	z = leNum(regc[:32])
-	if mod(z, p25519).Sign() == 0 {
-		return errors.New("ecgen: the X of G")
-	}
-	bx, by := leNum(db["EDC"][:32]), leNum(db["EDC"][32:64])
-	edc := append(append(append([]byte(nil), db["EDC"][64:96]...), le(mod(mul(bx, z), p25519), 32)...), le(mod(mul(by, z), p25519), 32)...)
-
-	var r strings.Builder
-	r.WriteString("// generated by tools/ecgen.py (k15's tools/gen.py): SECRET (holds the private key)\n")
-	for _, kv := range []struct {
-		n string
-		b []byte
-	}{{"NLOW", db["NLOW"]}, {"EDC", edc}, {"REGC", regc}} {
-		nums := make([]string, len(kv.b))
-		for i, c := range kv.b {
-			nums[i] = strconv.Itoa(int(c))
-		}
-		r.WriteString(kv.n + ": .byte " + strings.Join(nums, ",") + "\n")
-	}
-	if err := os.MkdirAll(out, 0o777); err != nil {
-		return err
-	}
-	if err := put(filepath.Join(out, "regs.inc"), []byte(r.String()), true); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(out, "ec.inc"), dataFile("arm-ec.inc"), 0o666)
-}
 
 // ---- k15-arm's tools/efidisk.py IMAGE DISK: a disk UEFI firmware starts IMAGE from: a
 // protective MBR, a GPT (and its copy at the end), and from 1 MiB one EFI system partition,
@@ -508,20 +237,11 @@ func EFIDisk(image, disk string) (string, error) {
 	return fmt.Sprintf("%s: %d bytes, %s as EFI/BOOT/BOOTAA64.EFI", disk, len(d), image), nil
 }
 
-// ---- k15-arm's Makefile: the image for PLAT=hz or rpi4 (virt: tests)
+// ---- k15-arm's Makefile: the image for PLAT=hz or rpi4, of a system built into this program
+// (systems/: k15-arm's make systems) and what gen.py and pack.py make of the site and the
+// certificate; nothing is assembled here
 
-// armPrefix: the toolchain's (toolchain/usr unpacked in the checkout, else the system's)
-// (the libraries the toolchain's programs need are its own: LD_LIBRARY_PATH says so, for
-// those programs alone)
-func (b *Build) armPrefix() (string, []string) {
-	if fi, err := os.Stat(filepath.Join(b.Arm, "toolchain/usr/bin")); err == nil && fi.IsDir() {
-		return filepath.Join(b.Arm, "toolchain/usr/bin/aarch64-linux-gnu-"),
-			[]string{"LD_LIBRARY_PATH=" + filepath.Join(b.Arm, "toolchain/usr/lib/x86_64-linux-gnu")}
-	}
-	return "aarch64-linux-gnu-", nil
-}
-
-// ArmGen: gen.py and pack.py into OUT/k15, and what the image includes of them, for GNU as
+// ArmGen: gen.py into OUT/k15
 func (b *Build) ArmGen(e Env) error {
 	n := filepath.Join(b.Out, "k15")
 	if err := os.MkdirAll(n, 0o700); err != nil {
@@ -530,15 +250,11 @@ func (b *Build) ArmGen(e Env) error {
 	return b.Gen(e, n)
 }
 
+// ArmPack: pack.py into OUT/k15, and what make copies of it to OUT (and the tests read)
 func (b *Build) ArmPack(e Env) error {
 	n := filepath.Join(b.Out, "k15")
 	if err := b.PackSite(e, n); err != nil {
 		return err
-	}
-	for _, f := range []string{"conf.inc", "gen.inc", "site.inc"} {
-		if err := Inc(filepath.Join(n, f), filepath.Join(b.Out, f)); err != nil {
-			return err
-		}
 	}
 	for _, f := range []string{"site.bin", "site.json", "page80.bin", "ca.pem", "name"} {
 		d, err := os.ReadFile(filepath.Join(n, f))
@@ -549,61 +265,31 @@ func (b *Build) ArmPack(e Env) error {
 			return err
 		}
 	}
-	return ECGen(b.Out, filepath.Join(n, "regs.inc"))
+	return nil
 }
 
-// ArmAssemble: as, ld, objcopy: OUT/kernel8.img
-func (b *Build) ArmAssemble(e Env, plat string) error {
-	if plat != "hz" && plat != "rpi4" {
-		return fmt.Errorf("PLAT=%s?", plat)
-	}
-	x, env := b.armPrefix()
-	virt, hz := "0", "0"
-	if plat == "hz" {
-		virt, hz = "1", "1"
-	}
-	args := []string{x + "as", "-march=armv8-a", "--fatal-warnings", "--defsym", "TEST=0", "--defsym", "VIRT=" + virt,
-		"--defsym", "HZ=" + hz, "-I", "src", "-I", b.Out, "-I", "test"}
-	if plat == "hz" { // (CRYPTO=1: a Neoverse-N1 has the instructions, a Pi 4's Cortex-A72 has not)
-		args = append(args, "--defsym", "CRYPTO=1")
-	}
-	args = append(args, "--defsym", "GEN=1")
-	if b.IP != "" {
-		d, err := asdef(b.IP, "")
-		if err != nil {
-			return err
-		}
-		args = append(args, "--defsym", "OURIP="+strings.TrimPrefix(d[0], "-DOURIP="))
-	}
-	if b.IP6 != "" {
-		hi, lo, err := ip6Halves(b.IP6)
-		if err != nil {
-			return err
-		}
-		args = append(args, "--defsym", "OURIP6=1", "--defsym", fmt.Sprintf("IP6A=0x%016x", hi), "--defsym", fmt.Sprintf("IP6B=0x%016x", lo))
-	}
-	o, lst, elf, img := filepath.Join(b.Out, "os.o"), filepath.Join(b.Out, "os.lst"), filepath.Join(b.Out, "os.elf"), filepath.Join(b.Out, "kernel8.img")
-	if err := run(e, b.Arm, env, append(args, "-alms="+lst, "-o", o, "src/os.s")...); err != nil {
+// ArmImage: OUT/kernel8.img, of the system for plat and this build's addresses (and the
+// system itself as OUT/system.bin, as make leaves it: it holds no secret)
+func (b *Build) ArmImage(e Env, plat string) error {
+	name, system, err := ArmSystem(plat, b.IP != "", b.IP6 != "")
+	if err != nil {
 		return err
 	}
-	if err := ownerOnly(o, lst); err != nil {
+	img, err := MkImage(system, filepath.Join(b.Out, "k15"), b.IP, b.IP6)
+	if err != nil {
+		return fmt.Errorf("mkimage: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(b.Out, "system.bin"), system, 0o600); err != nil {
 		return err
 	}
-	if err := run(e, b.Arm, env, x+"ld", "-nostdlib", "--no-warn-rwx-segments", "-T", "link.ld", "-Map="+filepath.Join(b.Out, "os.map"), "-o", elf, o); err != nil {
+	out := filepath.Join(b.Out, "kernel8.img")
+	if err := put(out, img, true); err != nil {
 		return err
 	}
-	if err := ownerOnly(elf); err != nil {
-		return err
-	}
-	if err := run(e, b.Arm, env, x+"objcopy", "-O", "binary", elf, img); err != nil {
-		return err
-	}
-	if err := ownerOnly(img); err != nil {
-		return err
-	}
-	ii, _ := os.Stat(img)
+	h := sha256.Sum256(system)
 	si, _ := os.Stat(filepath.Join(b.Out, "site.bin"))
-	e.Log(fmt.Sprintf("%s: %d bytes, of which the site: %d", img, ii.Size(), si.Size()))
+	e.Log(fmt.Sprintf("%s: %d bytes: the system %s (%d bytes, sha256 %x), and behind it the descriptor, the key, the chain and the site (%d bytes)",
+		out, len(img), name, len(system), h, si.Size()))
 	return nil
 }
 
@@ -620,10 +306,10 @@ func (b *Build) ArmDisk(e Env) error {
 // ARM: the whole image (make PLAT=hz or rpi4), and with disk the disk UEFI starts it from
 func (b *Build) ARM(e Env, plat string, disk bool) error {
 	for _, step := range []func() error{
-		func() error { return b.Prepare(ToolsArmBuild) },
+		func() error { return b.Prepare(nil) },
 		func() error { return b.ArmGen(e) },
 		func() error { return b.ArmPack(e) },
-		func() error { return b.ArmAssemble(e, plat) },
+		func() error { return b.ArmImage(e, plat) },
 		func() error {
 			if disk {
 				return b.ArmDisk(e)

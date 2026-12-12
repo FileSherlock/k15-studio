@@ -558,6 +558,7 @@ func Pack(ctx context.Context, site, out string, opt PackOptions) (string, error
 	}
 	p80At := len(data)
 	data = append(data, p80...)
+	// (as pack.py: up to obMax. An ARM image takes one byte less: MkImage says so)
 	if len(p80) > obMax {
 		return "", fmt.Errorf("pack: what port 80 says is %d KiB, and the answer to a packet is built in %d KiB: it would never be said (P80=redirect, or a smaller page)", len(p80)>>10, obMax>>10)
 	}
