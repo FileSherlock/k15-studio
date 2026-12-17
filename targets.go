@@ -582,7 +582,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.results = func() []Result {
 			r := []Result{
 				{Kind: "file", Label: "SD card image", path: filepath.Join(b.Out, "sdcard.img"), Name: "k15-" + s + "-rpi4.img", Secret: true,
-					Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip, ip6)},
+					Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)},
 				{Kind: "file", Label: "The image alone", path: filepath.Join(b.Out, "kernel8.img"), Name: "k15-" + s + "-rpi4-kernel8.img", Secret: true, Extra: true,
 					Text: "kernel8.img, for a card you make yourself."},
 			}
@@ -617,12 +617,12 @@ func orDefault(s, d string) string {
 }
 
 // piNote: what a Pi 4 has not yet been seen to do (k15-arm's docs/status.md): its address
-// from DHCP and the site over TLS 1.3 it has; an address built in, or IPv6, not yet.
-func piNote(ip, ip6 string) string {
-	if ip == "" && ip6 == "" {
+// from DHCP or built in, and the site over TLS 1.3, it has; IPv6 not yet.
+func piNote(ip6 string) string {
+	if ip6 == "" {
 		return ""
 	}
-	return " (k15 has run on a Pi 4 with an address from DHCP; one built in, or IPv6, has not been tried there yet.)"
+	return " (k15 has run on a Pi 4 over IPv4; IPv6 has not been tried there yet.)"
 }
 
 // urlHost: a name as it stands in a URL ([...] around an IPv6 address)
