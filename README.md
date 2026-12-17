@@ -117,6 +117,12 @@ in a folder in `/dev/shm` (on Linux; elsewhere among the temporary files) that i
 after.
 
 ### The Raspberry Pi 4
+When you pick the Pi, the page fills in an address of its own for it, fixed: one on this
+machine's network (from .50, else .200, of its block of 256) that nothing answers on just
+then (a connection to 443, 80 or 22, refused or taken, is an answer; on Linux, so is one in
+the ARP table). The certificate is for that address, so it must not change; if your router
+hands out addresses up to there, pick another.
+
 The SD card image is an MBR with one FAT32 partition: `config.txt` (`arm_64bit=1`,
 `kernel=kernel8.img`, `enable_uart=1`), the firmware (`start4.elf`, `fixup4.dat`,
 `bcm2711-rpi-4-b.dtb`) and `kernel8.img`. The firmware is downloaded from

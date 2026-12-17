@@ -527,8 +527,27 @@ function formBody() {
   };
 }
 
+// lanSuggest: a Pi gets an address of its own unless one is said: one on this machine's network
+// that nothing answers on just now (the program looks: /api/lanaddr). Once a page.
+let lanAsked = false;
+async function lanSuggest() {
+  const said = () => $("#name").value.trim() || $("#ip").value.trim();
+  if (lanAsked || said()) return;
+  lanAsked = true;
+  const r = await api("GET", "/api/lanaddr").catch(() => null);
+  const s = r && r.ok ? r.data : {};
+  if (!s.ip || radio("target") !== "rpi4" || said()) return;
+  $("#name").value = s.ip;
+  $("#ip").value = s.ip;
+  setRadio("fixed", "1");
+  $("#lanHint").textContent = ` Filled in: ${s.ip}, which nothing on your network (${s.net}) answers on just now, as the Pi's fixed address. If your router hands out addresses up to there, pick another.`;
+  update();
+  remember();
+}
+
 form.addEventListener("change", e => {
   if (e.target.name === "target") pickAction(e.target.value, saved().actionFor);
+  if (e.target.name === "target" && e.target.value === "rpi4") lanSuggest();
   // (another system, deed or host: what was said was about the one before)
   if (["target", "action", "provider"].includes(e.target.name)) { clearErrors(); leavePicked(); }
   else clearError(e.target);
@@ -559,6 +578,7 @@ $("#linodeAgain").addEventListener("click", () => loadHost("linode"));
 
 form.addEventListener("input", e => {
   clearError(e.target);
+  if (e.target.name === "name" || e.target.name === "ip") $("#lanHint").textContent = "";
   if (e.target.name === "ip" && e.target.value) setRadio("fixed", "1");
   if (e.target.name === "cache" && e.target.value) setRadio("cacheMode", "age");
   remember();

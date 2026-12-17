@@ -90,6 +90,7 @@ func (st *Studio) handler() http.Handler {
 	mux.HandleFunc("POST /api/form", st.authed(st.apiForm))
 	mux.HandleFunc("GET /api/browse", st.authed(st.apiBrowse))
 	mux.HandleFunc("GET /api/site", st.authed(st.apiSite))
+	mux.HandleFunc("GET /api/lanaddr", st.authed(st.apiLANAddr))
 	mux.HandleFunc("GET /api/hetzner", st.authed(st.apiHetzner))
 	mux.HandleFunc("GET /api/linode", st.authed(st.apiLinode))
 	mux.HandleFunc("POST /api/token", st.authed(st.apiToken))
