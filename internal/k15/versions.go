@@ -9,7 +9,7 @@ package k15
 // hz.sh) is done here in Go.
 const (
 	K15Commit = "5227adf" // 2026-12-12
-	ArmCommit = "a84f03c" // 2026-12-12
+	ArmCommit = "0e0651a" // 2026-12-17
 
 	// (what made says made the x86 systems: tools/repro.sh system MADE makes them again
 	// from the source at this commit, with this assembler)
@@ -18,6 +18,6 @@ const (
 
 	// (what made says made the ARM systems: make systems at this commit, with this assembler,
 	// makes them again)
-	ArmSource    = "a84f03ca4657d40048f469d51741469c65a2c539"
+	ArmSource    = "0e0651a81d199efe129b13be5b3e4c984be1607b"
 	ArmAssembler = "GNU assembler (GNU Binutils for Ubuntu) 2.46"
 )

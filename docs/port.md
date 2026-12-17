@@ -49,7 +49,7 @@ system finds how much of an answer is built in the low 18 bits of its end.
 
 ## Following k15: release.sh
 It follows k15 and k15-arm as they are at the commits `K15Commit` (`5227adf`) and
-`ArmCommit` (`a84f03c`) name, on their main (`internal/k15/versions.go`): their systems, and
+`ArmCommit` (`0e0651a`) name, on their main (`internal/k15/versions.go`): their systems, and
 their tools. `./release.sh` takes what the two are now: it makes their systems
 (`make systems`), copies them here, writes the commits into `versions.go` and this file, and
 runs the tests; it commits nothing. A test says when a checkout's systems differ from those
@@ -62,7 +62,7 @@ built in. The SHA-256 of each k15 tool file the port does in Go is in its tests
   what k15's `make` writes at `5227adf`: its commit and assembler are those that made the
   built-in system (k15 `5227adf`, NASM 3.01), its defines that system's, so
   `tools/repro.sh system MADE` in k15 makes the system again from them; the hashes are the
-  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `a84f03c` (GNU as
+  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `0e0651a` (GNU as
   2.46: `make systems` there makes the built-in systems again).
 - A built-in ARM system must say it is the plain variant of its name (no option of a test,
   no DEBUG, CRYPTO and TSO as its platform has them), as `mkimage.py shipped`
@@ -173,7 +173,7 @@ Done: the Go program, the local page with its one-time token, getting the image 
 machine (x86-64 and ARM64 servers, the Pi 4's SD card), all of k15's and k15-arm's tools
 in Go, byte-identical (no Python, make, openssl or curl), and the ready-made systems for
 all three, built in: no checkout and no assembler is needed for any of them. k15
-(`5227adf`) and k15-arm (`a84f03c`) each build a system once (`make systems`) that reads
+(`5227adf`) and k15-arm (`0e0651a`) each build a system once (`make systems`) that reads
 the site, certificate and key behind it at start. The release workflow builds the one
 download for each system. Not yet: a run on macOS or Windows (it
 builds for them, and nothing it does to make an image needs a program; publishing needs

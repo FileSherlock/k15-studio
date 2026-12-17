@@ -123,7 +123,9 @@ The SD card image is an MBR with one FAT32 partition: `config.txt` (`arm_64bit=1
 [raspberrypi/firmware](https://github.com/raspberrypi/firmware) at release 1.20260915
 (commit `6f0881cb`), and each file must have the size and git hash that release lists, or
 it is not used; or it comes from a folder you choose. The same files make the same image,
-byte for byte. k15 has not yet run on a real Pi 4.
+byte for byte. k15 has run on a Pi 4 Model B (k15-arm 0e0651a: its address from DHCP, all
+four cores, the site over TLS 1.3; started with these files over the network); an address
+built in and IPv6 have not been tried there yet.
 
 ### How the page is protected
 It can reach private keys, so: it is served on `127.0.0.1` only, to requests that name that
