@@ -1,13 +1,11 @@
 # To do
 
 ## k15-studio
-- Write the card on macOS and Windows too (Linux does, through UDisks): macOS's
-  `authopen` or a privileged helper, Windows' raw `\\.\PhysicalDriveN` as an administrator.
+- Try on a Mac and on Windows (dist/, or the release workflow's artifact): the page, an
+  image, and the card written there (macOS: diskutil and authopen; Windows: the elevated
+  second start, UAC). Then release them with the Linux ones (release.yml).
 - Keep debugging out of the page: serial output, overlays and debug builds are for developers.
-- Monitoring, optional and small (next):
-  - "Your sites" for every site, the Pis too (not only those published): each checked
-    while the page is open, every minute (up or not, how long it took, the certificate's
-    days left), with a notification from the browser when one stops answering.
+- Monitoring, optional and small: the page does it while it is open (Your sites). Next:
   - `k15-studio -watch`: the same without the page, for a machine that is always on (a
     line in the terminal or the journal; a mail only if an address is given).
   - What the site itself could say needs k15: a few counters (uptime, requests, TLS
@@ -21,6 +19,10 @@
 ## k15-arm
 - A `make` target for a debug image for the netboot rig (`DEBUG=1`, `dtoverlay=disable-bt`).
 - The Pi 4, not yet seen: IPv6, the watchdog reset, a DHCP renewal, a day's uptime, the rates.
+- The Pi 4 by DHCP went silent (2026-12-18, rpi4-dhcp from k15-arm 0e0651a, a card written
+  by the studio): found at 192.168.1.115 at 19:32, and from about 19:48 no answer to TCP 80,
+  443 or ping, while ARP still was (the neighbour REACHABLE). About half of a 30-minute
+  lease: the renewal? To be looked at on the rig, with the serial console.
 - The Pi 4 at full power (next): every core that takes frames polls its ring without
   rest; only one with none `wfi`s (poll.s `rest`). An idle turn could `wfe`, woken by the
   generic timer's event stream (`CNTKCTL_EL1.EVNTEN`, every ~10-100 µs): no interrupts to

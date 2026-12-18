@@ -40,7 +40,7 @@ site is for, pick its folder, give it a name, and press one button:
 |---|---|
 | an x86-64 server | publish to the server in one step (Let's Encrypt, the disk written from the host's rescue system, the server started), or make a disk image |
 | an ARM64 server | start it on the server from its Debian (kexec), or make a disk image that UEFI starts |
-| a Raspberry Pi 4 | write its microSD card here (Linux), then find the Pi on the network; or make an SD card image for Raspberry Pi Imager ("Use custom") |
+| a Raspberry Pi 4 | write its microSD card here, then find the Pi on the network; or make an SD card image for Raspberry Pi Imager ("Use custom") |
 
 What it does is shown as it runs. A finished image is saved where you say, readable by you
 only; where an older one of that name is, the page asks whether to replace it or keep both.
@@ -131,18 +131,29 @@ after.
 ### The Raspberry Pi 4
 Put the microSD card into this machine (its card reader, or one on USB), pick the Pi and the
 folder, and press Write the card. The page lists the cards and USB sticks in it as they come
-and go (on Linux, through UDisks), and picks the card where there is one; before it writes,
-it says what is on the card now (labels, sizes, where it is mounted). The job makes the
-image, unmounts what is mounted from the card, writes the image over the whole card (and
-the last MiB of it, where a GPT keeps its copy), reads it back past the cache to check it,
-and leaves it unmounted. Your system asks for your password, as it does for GNOME Disks
-(polkit; where it has been given lately, it is not asked again). Then put the card into
+and go, and picks the card where there is one; before it writes, it says what is on the
+card now (labels, sizes, where it is mounted). The job makes the image, unmounts what is
+mounted from the card, writes the image over the whole card (and the last MiB of it, where
+a GPT keeps its copy), reads it back past the cache to check it, and leaves it unmounted.
+Your system asks for your password, in its own way; nothing is installed for it:
+
+- Linux: UDisks (over D-Bus) lists the cards and opens one, and polkit asks, as for GNOME
+  Disks (where it has been given lately, it is not asked again).
+- macOS: `diskutil` lists, unmounts and ejects; `authopen` (in `/usr/libexec`) asks for an
+  administrator's password and opens the raw disk.
+- Windows: the physical drives on USB or SD (not the one Windows is on); k15-studio starts
+  itself again as an administrator (Windows asks first), and that copy locks and dismounts
+  the card's volumes, writes past the cache (the first MiB last, so that Windows mounts
+  nothing half written), checks it, and says how far it is through a file beside the image.
+
+Then put the card into
 the Pi, connect it to your router with a cable and plug in its power: the page waits for
 the Pi, asking its address every few seconds, and says when it answers (k15 says
 `Server: k15`, also on port 80: a plain `HEAD /` tells it from anything else), with the
 link to the site. A Pi that gets its address by DHCP is looked for on all of this
-machine's network (its block of 256). On macOS and Windows the page cannot write the
-card yet: it saves the image, for Raspberry Pi Imager.
+machine's network (its block of 256). Writing the card has run on Linux; on macOS and
+Windows it is built, and not yet tried there. Saving the image for Raspberry Pi Imager is
+there on every system.
 
 When you pick the Pi, the page fills in an address of its own for it, fixed: one on this
 machine's network (from .50, else .200, of its block of 256) that nothing answers on just

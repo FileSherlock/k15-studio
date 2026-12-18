@@ -5,13 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -20,6 +19,9 @@ import (
 // drives, unmounts what is mounted from them, and opens one for writing to those who may,
 // which polkit decides: on a desktop it asks for the password itself (as GNOME Disks does
 // when it restores an image). Nothing is run for it, and k15-studio is never root.
+
+// cardID: a card's id, as the page sends it back: UDisks' object of the block device
+var cardID = regexp.MustCompile(`^/org/freedesktop/UDisks2/block_devices/[A-Za-z0-9_]+$`)
 
 const (
 	udisks      = "org.freedesktop.UDisks2"
@@ -276,37 +278,6 @@ func writeCard(ctx context.Context, want Card, image string, log func(string)) e
 	return nil
 }
 
-// copyTo: the image onto the card, saying how far it is every tenth. Each 8 MiB is synced
-// before the next, so that what is said is what the card has, not the system's cache.
-func copyTo(ctx context.Context, dev *os.File, img *os.File, size int64, log func(string)) error {
-	buf := make([]byte, 8<<20)
-	var done int64
-	next := size / 10
-	for done < size {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		n, err := img.ReadAt(buf[:min(int64(len(buf)), size-done)], done)
-		if n == 0 && err != nil {
-			return err
-		}
-		if _, err := dev.WriteAt(buf[:n], done); err != nil {
-			return fmt.Errorf("writing to the card at %d MiB: %w", done>>20, err)
-		}
-		if err := dev.Sync(); err != nil {
-			return fmt.Errorf("writing to the card at %d MiB: %w", done>>20, err)
-		}
-		done += int64(n)
-		if done >= next && done < size {
-			log(fmt.Sprintf("Writing… %d%% (%d of %d MiB)", done*100/size, done>>20, size>>20))
-			for next <= done {
-				next += size / 10
-			}
-		}
-	}
-	return nil
-}
-
 // verifyCard: what the card holds, read past the cache, is the image. Where the card cannot
 // be opened so (an old UDisks), it is said, and not an error.
 func verifyCard(ctx context.Context, blk dbus.BusObject, img *os.File, size int64, log func(string)) error {
@@ -319,34 +290,7 @@ func verifyCard(ctx context.Context, blk dbus.BusObject, img *os.File, size int6
 	}
 	dev := os.NewFile(uintptr(fd), "card")
 	defer dev.Close()
-	log("Checking what is on the card…")
-	const chunk = 4 << 20
-	got := aligned(chunk)
-	want := make([]byte, chunk)
-	for off := int64(0); off < size; off += chunk {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		n := int(min(chunk, size-off))
-		if _, err := io.ReadFull(io.NewSectionReader(img, off, int64(n)), want[:n]); err != nil {
-			return err
-		}
-		if _, err := io.ReadFull(io.NewSectionReader(dev, off, int64(n)), got[:n]); err != nil {
-			return fmt.Errorf("reading the card back at %d MiB: %w", off>>20, err)
-		}
-		if !bytes.Equal(got[:n], want[:n]) {
-			return fmt.Errorf("the card does not hold what was written to it (at %d MiB): it may be worn out, or not as large as it says. Try another card", off>>20)
-		}
-	}
-	log("Checked: the card holds the image.")
-	return nil
-}
-
-// aligned: a buffer that starts on a 4 KiB boundary, as O_DIRECT wants
-func aligned(n int) []byte {
-	b := make([]byte, n+4096)
-	off := int(-uintptr(unsafe.Pointer(&b[0])) & 4095)
-	return b[off : off+n]
+	return compareCard(ctx, dev, img, size, log)
 }
 
 // unmountNew: the new partition, where the desktop has mounted it by itself (as it does as

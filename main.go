@@ -32,6 +32,9 @@ import (
 )
 
 func main() {
+	if cardHelper() { // (Windows: started again as an administrator, to write a card)
+		return
+	}
 	dataFlag := flag.String("data", "", "where builds, certificates and firmware are kept (default: ~/.local/share/k15-studio)")
 	noOpen := flag.Bool("no-browser", false, "print the page's address instead of opening a browser")
 	flag.Parse()
