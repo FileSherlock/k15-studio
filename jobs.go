@@ -30,6 +30,7 @@ type Result struct {
 	Extra  bool   `json:"extra,omitempty"`  // few need it: not saved with the others
 	How    []How  `json:"how,omitempty"`    // what to do with it
 	Remind string `json:"remind,omitempty"` // a published site: the day to renew it can go into the calendar
+	Find   string `json:"find,omitempty"`   // a Pi: the address to look for it at ("": its network is looked through)
 	ID     int    `json:"id"`
 	path   string
 }
@@ -49,6 +50,7 @@ type Job struct {
 	results func() []Result
 	words   func(string) string // what is said, as the page is to say it (nil: as it is)
 	what    any                 // what it makes: a *k15.Build, *k15.Publish or *k15.HZ (for the tests)
+	card    *Card               // the card it writes, if it does
 
 	mu        sync.Mutex
 	lines     []string

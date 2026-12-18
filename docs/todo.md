@@ -1,9 +1,8 @@
 # To do
 
 ## k15-studio
-- Write the card from the studio: list removable disks, confirm one, write it (Linux:
-  UDisks asks for the password itself; Windows and macOS differ). No Raspberry Pi Imager.
-- "Find my Pi": after a boot, look on the network for a machine answering `Server: k15`.
+- Write the card on macOS and Windows too (Linux does, through UDisks): macOS's
+  `authopen` or a privileged helper, Windows' raw `\\.\PhysicalDriveN` as an administrator.
 - Keep debugging out of the page: serial output, overlays and debug builds are for developers.
 
 ## k15-arm

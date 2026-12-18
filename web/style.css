@@ -247,3 +247,13 @@ dialog::backdrop { background: rgba(10, 15, 14, .45); }
 .entries li .icon { width: 1.1rem; flex: none; color: var(--muted); }
 .entries li.empty { color: var(--muted); cursor: default; }
 .entries li.empty:hover { background: none; }
+
+/* the Pi's card, and finding the Pi */
+.choices.cards { grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); margin-bottom: .6rem; }
+.choices.cards:empty { display: none; }
+.choice.locked { opacity: .6; cursor: not-allowed; }
+.waiting { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: var(--accent); margin-right: .5rem; animation: pulse 1.4s ease-in-out infinite; vertical-align: 1px; }
+@keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .waiting { animation: none; } }
+.finder { margin: .3rem 0 .4rem; font-size: .95rem; }
+.finder.found { color: var(--ok); font-weight: 600; }

@@ -91,6 +91,8 @@ func (st *Studio) handler() http.Handler {
 	mux.HandleFunc("GET /api/browse", st.authed(st.apiBrowse))
 	mux.HandleFunc("GET /api/site", st.authed(st.apiSite))
 	mux.HandleFunc("GET /api/lanaddr", st.authed(st.apiLANAddr))
+	mux.HandleFunc("GET /api/cards", st.authed(st.apiCards))
+	mux.HandleFunc("GET /api/findpi", st.authed(st.apiFindPi))
 	mux.HandleFunc("GET /api/hetzner", st.authed(st.apiHetzner))
 	mux.HandleFunc("GET /api/linode", st.authed(st.apiLinode))
 	mux.HandleFunc("POST /api/token", st.authed(st.apiToken))
@@ -494,6 +496,9 @@ func (st *Studio) apiRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			notes, asks = append(notes, r.notes...), append(asks, r.asks...)
+		}
+		if j.card != nil {
+			notes = append(cardQuestion(*j.card), notes...)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "title": j.Title, "notes": notes, "asks": asks})
 		return

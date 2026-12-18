@@ -429,14 +429,83 @@ function update() {
     "x86/build": "Make the disk image",
     "arm/deploy": "Start it on the server",
     "arm/build": "Make the disk image",
-    "rpi4/build": "Make the SD card image",
+    "rpi4/build": cardPicked() ? "Write the card" : "Make the SD card image",
   }[`${target}/${action}`];
   const go = $("#goBtn");
   go.textContent = label || "Go";
   const missing = state ? (state.missing[`${target}/${action}`] || []) : [];
   const names = missing.map(id => checkLabel(id));
-  $("#needsMsg").textContent = missing.length ? "Missing on this machine: " + names.join(", ") + " (see Setup)." : "";
-  go.disabled = !label || missing.length > 0;
+  const noCard = target === "rpi4" && !radio("card");
+  $("#needsMsg").textContent = missing.length ? "Missing on this machine: " + names.join(", ") + " (see Setup)."
+    : noCard ? "Put the microSD card into this computer, or choose to save the image as a file." : "";
+  go.disabled = !label || missing.length > 0 || noCard;
+  watchCards(target === "rpi4" && !form.hidden);
+  if (target === "rpi4" && !form.hidden && state) lanSuggest();
+}
+
+// ---- the Pi's card --------------------------------------------------------------------
+
+// the cards in this machine, asked for every two seconds while the Pi is chosen: one put in
+// shows up by itself, and is chosen where it is the only one
+let cardTimer = null, cardsSeen = "", cardTouched = false;
+function watchCards(on) {
+  if (!on) { clearTimeout(cardTimer); cardTimer = null; return; }
+  if (cardTimer === null) { cardTimer = 0; listCards(); }
+}
+async function listCards() {
+  let r = null;
+  try { r = await api("GET", "/api/cards"); } catch (_) { /* said at the top */ }
+  if (cardTimer === null) return;
+  cardTimer = setTimeout(listCards, 2000);
+  if (!r || !r.ok) return;
+  const seen = JSON.stringify(r.data);
+  if (seen === cardsSeen) return;
+  cardsSeen = seen;
+  renderCards(r.data.cards || [], r.data.none || "");
+}
+function renderCards(cards, none) {
+  const was = $('input[name="card"]:checked', form);
+  const wasKey = was && was.value !== "file" ? was.dataset.key : "";
+  const list = $("#cardList");
+  list.replaceChildren(...cards.map(c => {
+    const label = document.createElement("label");
+    label.className = "choice" + (c.locked ? " locked" : "");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "card";
+    input.value = c.id;
+    input.dataset.key = c.key;
+    input.dataset.words = `${c.name}, ${gb(c.size)} (${c.device})`;
+    input.disabled = !!c.locked;
+    input.checked = !c.locked && c.key === wasKey;
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = c.name;
+    const desc = document.createElement("span");
+    desc.className = "desc";
+    desc.textContent = `${gb(c.size)} · ${c.device}` + (c.locked ? " · locked: slide its switch away from LOCK" : "")
+      + (c.parts.length ? " · on it: " + c.parts.join("; ") : " · nothing on it that this machine knows");
+    label.append(input, title, desc);
+    return label;
+  }));
+  const usable = cards.filter(c => !c.locked);
+  const help = $("#cardNone");
+  help.hidden = cards.length > 0;
+  help.textContent = none || "Put the microSD card into this computer (its card reader, or one on USB). It shows up here by itself.";
+  const file = $('input[name="card"][value="file"]', form);
+  if (none) file.checked = true;
+  else if (!$('input[name="card"]:checked', form) && usable.length === 1 && !cardTouched) {
+    $(`input[name="card"][value="${CSS.escape(usable[0].id)}"]`, form).checked = true;
+  }
+  if (was && was.value !== "file" && !$('input[name="card"]:checked', form)) clearError(was);
+  update();
+}
+function cardPicked() {
+  const c = $('input[name="card"]:checked', form);
+  return c && c.value !== "file" ? c : null;
+}
+function gb(n) {
+  return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`;
 }
 
 function checkLabel(id) {
@@ -524,6 +593,8 @@ function formBody() {
     sshKey: v.sshKey.trim(),
     firmware: v.firmware,
     firmwareDir: v.firmwareDir.trim(),
+    card: target === "rpi4" && cardPicked() ? cardPicked().value : "",
+    cardKey: target === "rpi4" && cardPicked() ? cardPicked().dataset.key : "",
   };
 }
 
@@ -547,7 +618,7 @@ async function lanSuggest() {
 
 form.addEventListener("change", e => {
   if (e.target.name === "target") pickAction(e.target.value, saved().actionFor);
-  if (e.target.name === "target" && e.target.value === "rpi4") lanSuggest();
+  if (e.target.name === "card") cardTouched = true;
   // (another system, deed or host: what was said was about the one before)
   if (["target", "action", "provider"].includes(e.target.name)) { clearErrors(); leavePicked(); }
   else clearError(e.target);
@@ -602,6 +673,17 @@ async function start() {
   if (body.action === "publish") go.textContent = "Checking…";
   for (const b of $$("#sites button")) b.disabled = true;
   try {
+    if (body.card) {
+      const c = await api("POST", "/api/run", Object.assign({ check: true }, body));
+      if (!c.ok) {
+        if (c.data.errors) showErrors(c.data.errors, form);
+        else alert(c.data.error || "That did not work.");
+        return;
+      }
+      const said = await ask({ title: "Write over the card?", yes: "Write the card",
+        text: `${cardPicked().dataset.words}: everything on it is erased, and k15 with your site is written in its place.` }, c.data.notes, c.data.asks);
+      if (!said) return;
+    }
     if (body.action === "publish" || body.action === "deploy") {
       // what is wrong first; then the question; then the deed
       const c = await api("POST", "/api/run", Object.assign({ check: true }, body));
@@ -948,6 +1030,7 @@ function resultBox(res) {
     }
     div.append(d);
   }
+  if (res.kind === "pi") div.append(finder(res));
   if (res.kind === "link") {
     const a = document.createElement("a");
     a.className = "open";
@@ -1049,7 +1132,56 @@ $("#stopBtn").addEventListener("click", async () => {
   poll();
 });
 
+// finder: whether the Pi answers yet, asked every few seconds (at its address, or all over this
+// machine's network for one that got its address by DHCP) until it does, or the job is left
+let finding = 0;
+function finder(res) {
+  const me = ++finding;
+  const box = document.createElement("div");
+  const line = document.createElement("p");
+  line.className = "finder";
+  const dot = document.createElement("span");
+  dot.className = "waiting";
+  const words = document.createElement("span");
+  const where = res.find ? ` at ${res.find}` : " on your network";
+  words.textContent = `Waiting for the Pi to answer${where}…`;
+  line.append(dot, words);
+  const hint = document.createElement("p");
+  hint.className = "help";
+  hint.hidden = true;
+  hint.textContent = "Nothing yet. Is the network cable in at both ends, and does the Pi's green light flicker as it starts? A Pi that gets its address from your router is in the router's list of devices.";
+  box.append(line, hint);
+  const started = Date.now();
+  const look = async () => {
+    if (me !== finding) return;
+    let r = null;
+    try { r = await api("GET", "/api/findpi?" + (res.find ? "addr=" + encodeURIComponent(res.find) : "scan=1")); } catch (_) { /* said at the top */ }
+    if (me !== finding) return;
+    const found = r && r.ok ? r.data.found || [] : [];
+    if (!found.length) {
+      hint.hidden = Date.now() - started < 120000;
+      setTimeout(look, res.find ? 3000 : 6000);
+      return;
+    }
+    line.className = "finder found";
+    dot.remove();
+    const url = res.url;
+    words.textContent = "Your Pi answers" + (res.find ? "" : ` at ${found.join(", ")}`) + ". Your site is online.";
+    hint.hidden = true;
+    const a = document.createElement("a");
+    a.className = "open";
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = "Open " + url;
+    box.append(a);
+  };
+  look();
+  return box;
+}
+
 $("#backBtn").addEventListener("click", () => {
+  finding++;
   if (jobId) api("POST", "/api/job/close", { id: jobId }).catch(() => {});
   jobId = null;
   $("#job").hidden = true;

@@ -57,6 +57,8 @@ type Form struct {
 	SSHKey string `json:"sshKey"` // x86 publish, arm deploy
 
 	// rpi4
+	Card        string `json:"card"`     // the card to write ("": the image is saved as a file)
+	CardKey     string `json:"cardKey"`  // which card it was, as the list said (see Card.Key)
 	Firmware    string `json:"firmware"` // download, folder
 	FirmwareDir string `json:"firmwareDir"`
 
@@ -392,6 +394,22 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			fwDir = ""
 		}
 	}
+	var card *Card
+	if f.Target == "rpi4" && f.Card != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c, err := findCard(ctx, f.Card, f.CardKey)
+		cancel()
+		switch {
+		case !cardID.MatchString(f.Card):
+			errs["card"] = "Choose the card."
+		case err != nil:
+			errs["card"] = err.Error()
+		case c.Locked:
+			errs["card"] = "The card is locked: slide the little switch on its side up, away from LOCK, and put it in again."
+		default:
+			card = &c
+		}
+	}
 
 	if len(errs) > 0 {
 		return nil, errs
@@ -546,6 +564,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		b := &b
 		b.Out = filepath.Join(st.data, "builds", "rpi4-"+s)
 		j.what = b
+		j.card = card
 		j.Title = "SD card for " + f.Name + " (Raspberry Pi 4)"
 		var fw map[string][]byte
 		j.Steps = []Step{
@@ -560,9 +579,9 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			}},
 		}
 		j.Steps = append(j.Steps, armSteps(b, "rpi4")...)
+		img := filepath.Join(b.Out, "sdcard.img")
 		j.Steps = append(j.Steps, Step{Title: "Make the SD card image", Func: func(j *Job) error {
-			out := b.Out
-			kernel, err := os.ReadFile(filepath.Join(out, "kernel8.img"))
+			kernel, err := os.ReadFile(filepath.Join(b.Out, "kernel8.img"))
 			if err != nil {
 				return err
 			}
@@ -573,19 +592,38 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 				{"bcm2711-rpi-4-b.dtb", fw["bcm2711-rpi-4-b.dtb"]},
 				{"kernel8.img", kernel},
 			}
-			size, err := writeSDCard(filepath.Join(out, "sdcard.img"), files)
+			size, err := writeSDCard(img, files)
 			if err == nil {
-				j.log(fmt.Sprintf("%s: %d MiB, a FAT32 partition with config.txt, the firmware and kernel8.img", filepath.Join(out, "sdcard.img"), size>>20))
+				j.log(fmt.Sprintf("%s: %d MiB, a FAT32 partition with config.txt, the firmware and kernel8.img", img, size>>20))
 			}
 			return err
 		}})
+		if card != nil {
+			j.Title = "Write the card for " + f.Name + " (Raspberry Pi 4)"
+			j.Warning = "The card is then half written: it does not start the Pi until it is written again."
+			j.Steps = append(j.Steps, Step{Title: "Write the card (your system may ask for your password)", Func: func(j *Job) error {
+				j.log("onto " + cardWords(*card))
+				return writeCard(j.Context(), *card, img, j.log)
+			}})
+		}
 		j.results = func() []Result {
-			r := []Result{
-				{Kind: "file", Label: "SD card image", path: filepath.Join(b.Out, "sdcard.img"), Name: "k15-" + s + "-rpi4.img", Secret: true,
-					Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)},
-				{Kind: "file", Label: "The image alone", path: filepath.Join(b.Out, "kernel8.img"), Name: "k15-" + s + "-rpi4-kernel8.img", Secret: true, Extra: true,
-					Text: "kernel8.img, for a card you make yourself."},
+			var r []Result
+			image := Result{Kind: "file", Label: "SD card image", path: img, Name: "k15-" + s + "-rpi4.img", Secret: true,
+				Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)}
+			if card != nil {
+				find := ip
+				if find == "" && !isIP(f.Name) {
+					find = f.Name
+				}
+				r = append(r, Result{Kind: "pi", Label: "Now the Pi", URL: "https://" + urlHost(f.Name) + "/", Find: find,
+					Text: "Take the card out, and put it into the Pi (underneath, the slot at the end without ports). Connect the Pi to your router with a network cable, then plug in its power. It serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)})
+				image.Extra = true
+				image.Label = "The card's image, as a file"
+				image.Text = "The same, for another card: write it with Raspberry Pi Imager (Choose OS, Use custom), or make another card here."
 			}
+			r = append(r, image,
+				Result{Kind: "file", Label: "The image alone", path: filepath.Join(b.Out, "kernel8.img"), Name: "k15-" + s + "-rpi4-kernel8.img", Secret: true, Extra: true,
+					Text: "kernel8.img, for a card you make yourself."})
 			return append(r, privateNote(b.Out)...)
 		}
 	}

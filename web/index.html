@@ -53,7 +53,7 @@
         <label class="choice">
           <input type="radio" name="target" value="rpi4">
           <span class="title">Raspberry Pi 4</span>
-          <span class="desc">An SD card image for Raspberry Pi Imager.</span>
+          <span class="desc">A microSD card for it, written here.</span>
           <span class="needs" data-needs="rpi4"></span>
         </label>
       </div>
@@ -108,6 +108,14 @@
         <p class="help" data-show-target="x86 arm" data-hide-action="publish">What visitors type in the browser.</p>
         <p class="err" data-err="name"></p>
       </div>
+    </section>
+
+    <section class="card" data-show-target="rpi4">
+      <h2><span class="num" data-num></span> The microSD card</h2>
+      <div class="choices cards" role="radiogroup" aria-label="Card" id="cardList"></div>
+      <p class="help" id="cardNone" hidden></p>
+      <label class="check small"><input type="radio" name="card" value="file"> No card: save the image as a file, for Raspberry Pi Imager</label>
+      <p class="err" data-err="card"></p>
     </section>
 
     <section class="card" data-show-action="publish deploy">
