@@ -146,7 +146,8 @@ The SD card image is an MBR with one FAT32 partition: `config.txt` (`arm_64bit=1
 it is not used; or it comes from a folder you choose. The same files make the same image,
 byte for byte. k15 has run on a Pi 4 Model B (k15-arm 0e0651a: all four cores, the site over TLS 1.3),
 with its address from DHCP (an SD card made here) and with one built in; IPv6 has not been
-tried there yet.
+tried there yet. A card written by the page (a USB card reader, 7.8 GB) started a Pi 4, and
+the page found it at its fixed address, which served the site with the card's own CA.
 
 ### How the page is protected
 It can reach private keys, so: it is served on `127.0.0.1` only, to requests that name that
