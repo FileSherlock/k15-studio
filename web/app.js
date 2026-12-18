@@ -1166,8 +1166,16 @@ function finder(res) {
     line.className = "finder found";
     dot.remove();
     const url = res.url;
-    words.textContent = "Your Pi answers" + (res.find ? "" : ` at ${found.join(", ")}`) + ". Your site is online.";
+    const host = url.slice("https://".length, -1);
+    words.textContent = "Your Pi answers" + (res.find ? "" : ` at ${found.join(" and ")}`) + ". Your site is online.";
     hint.hidden = true;
+    if (!res.find && !found.includes(host)) {
+      // (by DHCP: the name the certificate is for has to lead there)
+      const p = document.createElement("p");
+      p.className = "help";
+      p.textContent = `For ${host} to reach it, the name has to point at ${found[0]}: in your router, give the Pi that address for good (an address reservation), and add the name to your router's DNS, or to this computer's hosts file.`;
+      box.append(p);
+    }
     const a = document.createElement("a");
     a.className = "open";
     a.href = url;

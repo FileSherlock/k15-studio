@@ -611,11 +611,8 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			image := Result{Kind: "file", Label: "SD card image", path: img, Name: "k15-" + s + "-rpi4.img", Secret: true,
 				Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)}
 			if card != nil {
-				find := ip
-				if find == "" && !isIP(f.Name) {
-					find = f.Name
-				}
-				r = append(r, Result{Kind: "pi", Label: "Now the Pi", URL: "https://" + urlHost(f.Name) + "/", Find: find,
+				// (by DHCP its address is known only once it has one: it is looked for on the network)
+				r = append(r, Result{Kind: "pi", Label: "Now the Pi", URL: "https://" + urlHost(f.Name) + "/", Find: ip,
 					Text: "Take the card out, and put it into the Pi (underneath, the slot at the end without ports). Connect the Pi to your router with a network cable, then plug in its power. It serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)})
 				image.Extra = true
 				image.Label = "The card's image, as a file"

@@ -58,12 +58,13 @@ func block256(mine netip.Addr, pfx netip.Prefix) []netip.Addr {
 	return out
 }
 
-// findK15: of the addresses, those that answer as k15 (64 asked at a time)
+// findK15: of the addresses, those that answer as k15 (all at once: one that is not there
+// takes the dial's whole timeout, and a network is 254 of them)
 func findK15(ctx context.Context, addrs []string, k15 func(context.Context, string) bool) []string {
 	found := []string{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 64)
+	sem := make(chan struct{}, 256)
 	for _, a := range addrs {
 		wg.Add(1)
 		go func() {
