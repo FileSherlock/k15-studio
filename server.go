@@ -93,6 +93,8 @@ func (st *Studio) handler() http.Handler {
 	mux.HandleFunc("GET /api/lanaddr", st.authed(st.apiLANAddr))
 	mux.HandleFunc("GET /api/cards", st.authed(st.apiCards))
 	mux.HandleFunc("GET /api/findpi", st.authed(st.apiFindPi))
+	mux.HandleFunc("GET /api/status", st.authed(st.apiStatus))
+	mux.HandleFunc("POST /api/pis/forget", st.authed(st.apiForgetPi))
 	mux.HandleFunc("GET /api/hetzner", st.authed(st.apiHetzner))
 	mux.HandleFunc("GET /api/linode", st.authed(st.apiLinode))
 	mux.HandleFunc("POST /api/token", st.authed(st.apiToken))
@@ -302,13 +304,17 @@ func (st *Studio) apiState(w http.ResponseWriter, r *http.Request) {
 	for i := range published { // (the file can have been changed by hand)
 		published[i].Form = readForm(published[i].Form)
 	}
+	pis := st.loadPis()
+	for i := range pis {
+		pis[i].Form = readForm(pis[i].Form)
+	}
 	var form json.RawMessage
 	if b, err := os.ReadFile(st.formPath()); err == nil {
 		form = readForm(b)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": set, "data": st.data, "form": form, "home": home, "saveDir": st.saveDir(),
-		"checks": checks, "missing": missing, "job": job, "published": published, "tokens": st.tokenSources(),
+		"checks": checks, "missing": missing, "job": job, "published": published, "pis": pis, "tokens": st.tokenSources(),
 		"firmware": map[string]any{"ready": st.firmwareReady(), "release": fwRelease, "commit": fwCommit},
 	})
 }

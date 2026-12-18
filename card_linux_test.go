@@ -28,7 +28,7 @@ func fakeUDisks() udObjects {
 			udFS:        {"MountPoints": v([][]byte{[]byte("/media/me/bootfs\x00")})}},
 		dbus.ObjectPath(drv + "reader"): {udDrive: {"Id": v("Generic-STORAGE-DEVICE-9407"), "ConnectionBus": v("usb"),
 			"Vendor": v("Generic"), "Model": v("STORAGE DEVICE  "), "Removable": v(true), "MediaRemovable": v(true)}},
-		dbus.ObjectPath(blk + "sdd"): {udBlock: {"Drive": v(dbus.ObjectPath(drv + "empty")), "Size": v(uint64(0))}},
+		dbus.ObjectPath(blk + "sdd"):   {udBlock: {"Drive": v(dbus.ObjectPath(drv + "empty")), "Size": v(uint64(0))}},
 		dbus.ObjectPath(drv + "empty"): {udDrive: {"Id": v("Empty"), "MediaRemovable": v(true)}},
 		dbus.ObjectPath(blk + "loop0"): {udBlock: {"Drive": v(dbus.ObjectPath("/")), "Size": v(uint64(1e8))}},
 	}

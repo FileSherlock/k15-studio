@@ -31,8 +31,12 @@
     <div class="notice error" id="setupError" hidden></div>
 
     <section class="card" id="published" hidden>
-      <h2>Your published sites</h2>
+      <div class="sites-head">
+        <h2>Your sites</h2>
+        <button type="button" class="ghost small" id="notifyBtn" hidden>Tell me when one stops answering</button>
+      </div>
       <ul class="sites" id="sites"></ul>
+      <p class="help" id="statusAt"></p>
     </section>
 
     <section class="card">

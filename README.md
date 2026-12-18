@@ -86,6 +86,17 @@ the folder now). So that the day is not missed, Remind me puts it into your cale
 calendar file, opened with what this system keeps calendars in), and the program says in the
 terminal, when it starts, which sites are due.
 
+### Your sites, and whether they answer
+At the top of the page are your sites: the ones published, and the Pis a card was written
+for here (with where each is, and Write a card again, which fills in the form as it was).
+While the page is open, each is asked every minute whether it answers: over HTTPS, its
+certificate checked (a Pi's with its own CA), and that it is k15 that answers. The page
+says how long that took, and when a certificate ends within 30 days; one that stops
+answering is said in red, and in a notification of the browser's, where you allowed them
+(Tell me when one stops answering). A Pi whose address is from your router is looked for on
+the network when it is not where it was, and the list keeps where it was found. Nothing is
+asked while the page is closed or hidden.
+
 ### Stopping
 Quit in the page, or Ctrl-C in the terminal, ends the program. Ctrl-C (or Stop) ends a job as
 it is: what it started is stopped too (SIGTERM, then SIGKILL after five seconds), and a
@@ -105,7 +116,8 @@ reach a server. Setup in the page says whether it is there.
 `builds/` (an image and what made it, one folder per system and name), `certs/` (the private
 certificates made here, used again for the same names, so a CA you have trusted stays good),
 `firmware/` (the Pi's), `reminders/` (the calendar files of Remind me), `published.json`
-(the sites published, when their certificates end, and what the form said), `settings.json` and `form.json` (what the form said last, but for the
+(the sites published, when their certificates end, and what the form said), `pis.json` (the
+Pis a card was written for, where they are, and what the form said), `settings.json` and `form.json` (what the form said last, but for the
 commands of your own for another host: they may hold an API token), and `tokens.json`, the
 API tokens given in the page, one for each host, readable by you only (Forget in the page
 removes one). A token that `hcloud` or `linode-cli` has, or the environment, is used from

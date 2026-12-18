@@ -603,7 +603,14 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			j.Warning = "The card is then half written: it does not start the Pi until it is written again."
 			j.Steps = append(j.Steps, Step{Title: "Write the card (your system may ask for your password)", Func: func(j *Job) error {
 				j.log("onto " + cardWords(*card))
-				return writeCard(j.Context(), *card, img, j.log)
+				if err := writeCard(j.Context(), *card, img, j.log); err != nil {
+					return err
+				}
+				if err := st.keepPi(f.Name, &PiSite{Name: f.Name, Addr: ip, DHCP: ip == "", When: time.Now(), Build: b.Out,
+					Form: readForm(f.Kept)}, nil); err != nil {
+					j.log("note: the Pi could not be kept for the list of your sites: " + err.Error())
+				}
+				return nil
 			}})
 		}
 		j.results = func() []Result {

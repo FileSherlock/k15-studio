@@ -767,7 +767,8 @@ function ask(q, notes, asks) {
 
 function renderPublished() {
   const list = (state && state.published) || [];
-  $("#published").hidden = !list.length;
+  const pis = (state && state.pis) || [];
+  $("#published").hidden = !list.length && !pis.length;
   $("#sites").replaceChildren(...list.map(s => {
     const days = Math.floor((new Date(s.until) - Date.now()) / 86400000);
     const due = days < 30;
@@ -806,9 +807,115 @@ function renderPublished() {
         await api("POST", "/api/published/forget", { name: s.name });
         refreshState();
       }));
+    text.append(statusLine(s.name));
     return li;
-  }));
+  }), ...pis.map(piItem));
+  showStatus();
+  watchStatus();
 }
+
+// a Pi a card was written for: where it is, and the card written again
+function piItem(p) {
+  const li = document.createElement("li");
+  const a = document.createElement("a");
+  a.href = `https://${p.name.includes(":") ? `[${p.name}]` : p.name}/`;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.textContent = p.name;
+  const about = document.createElement("span");
+  about.className = "help";
+  about.textContent = "Raspberry Pi 4" + (p.addr ? ` at ${p.addr}` : "") + (p.dhcp ? ", its address from your router" : "")
+    + ", card written on " + new Date(p.when).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const text = document.createElement("div");
+  text.append(a, about, statusLine(p.name));
+  const button = (label, does) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.textContent = label;
+    b.disabled = starting;
+    b.addEventListener("click", does);
+    return b;
+  };
+  const again = button("Write a card again", () => {
+    fillForm(Object.assign({}, defaults, p.form));
+    update();
+    remember();
+    siteInfo();
+    $("#cardList").closest("section").scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  again.title = "Fills in the form as it was for this Pi: then put the card in, and write it";
+  li.append(text, again, button("Remove", async () => {
+    if (!confirm(`Take ${p.name} out of this list?` + "\n\nNothing is done to the Pi.")) return;
+    await api("POST", "/api/pis/forget", { name: p.name });
+    refreshState();
+  }));
+  return li;
+}
+
+// ---- whether your sites answer ---------------------------------------------------------
+
+// asked every minute while the page is in front (not while it is hidden: then at once when
+// it is shown again); one that stops answering is said, and told in a notification where
+// the browser has been allowed to
+let status = {}, statusTimer = null, statusAt = null;
+const wasUp = {};
+function statusLine(name) {
+  const span = document.createElement("span");
+  span.className = "status";
+  span.dataset.site = name;
+  return span;
+}
+function watchStatus() {
+  const any = ((state && state.published) || []).length + ((state && state.pis) || []).length > 0;
+  if (!any || document.hidden) { clearTimeout(statusTimer); statusTimer = null; return; }
+  if (statusTimer === null) { statusTimer = 0; askStatus(); }
+}
+async function askStatus() {
+  let r = null;
+  try { r = await api("GET", "/api/status"); } catch (_) { /* said at the top */ }
+  if (statusTimer === null) return;
+  statusTimer = setTimeout(askStatus, 60000);
+  if (!r || !r.ok) return;
+  status = {};
+  let moved = false;
+  for (const s of r.data.sites || []) {
+    status[s.name] = s;
+    if (wasUp[s.name] && !s.up) tell(`${s.name} does not answer`, s.note || "It answered a minute ago.");
+    if (wasUp[s.name] === false && s.up) tell(`${s.name} answers again`, "");
+    wasUp[s.name] = s.up;
+    moved = moved || !!s.moved;
+  }
+  statusAt = new Date(r.data.at);
+  if (moved) refreshState(); // (a Pi by DHCP at another address: the list says where)
+  else showStatus();
+}
+function showStatus() {
+  for (const span of $$("#sites .status")) {
+    const s = status[span.dataset.site];
+    span.className = "status";
+    if (!s) { span.textContent = statusTimer === null ? "" : "Asking\u2026"; continue; }
+    if (!s.up) {
+      span.classList.add("down");
+      span.textContent = "Does not answer" + (s.note ? ": " + s.note : ".");
+      continue;
+    }
+    span.classList.add(s.note ? "warn" : "up");
+    const days = s.until ? Math.floor((new Date(s.until) - Date.now()) / 86400000) : null;
+    span.textContent = `Answers, in ${s.ms} ms` + (s.kind === "pi" && s.addr ? ` at ${s.addr}` : "")
+      + (days !== null && days < 30 ? ` \u00b7 its certificate ends in ${days} days` : "") + (s.note ? ". " + s.note : "");
+  }
+  $("#statusAt").textContent = statusAt ? "Asked at " + statusAt.toLocaleTimeString() + ", every minute while this page is open." : "";
+  $("#notifyBtn").hidden = !("Notification" in window) || Notification.permission !== "default" || $("#published").hidden;
+}
+function tell(title, body) {
+  if ("Notification" in window && Notification.permission === "granted") new Notification(title, { body });
+}
+$("#notifyBtn").addEventListener("click", async () => {
+  await Notification.requestPermission();
+  showStatus();
+});
+document.addEventListener("visibilitychange", watchStatus);
 
 // remind: the day to renew a site, into the calendar of this machine (a file, opened there)
 async function remind(name, said) {
