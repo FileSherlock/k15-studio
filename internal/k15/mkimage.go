@@ -38,15 +38,20 @@ func sha256hex(b []byte) string {
 }
 
 // ArmSystem: the system for plat ("hz", "rpi4"), with an IPv4 address of its own or not
-// (DHCP), with IPv6 or not; its name (as k15-arm's make systems calls it) and bytes, which
+// (DHCP), with IPv6 or not, and (rpi4) the one that writes the machine's numbers over the end
+// of what port 80 says (mon: k15-arm's MON=1) or not; its name (as k15-arm's make systems calls it) and bytes, which
 // must be what SHA256SUMS says, and say they are that variant made with the defaults alone
 // (mkimage.py shipped: no option of a test, no DEBUG, CRYPTO and TSO as the
 // platform has them)
-func ArmSystem(plat string, fixed, v6 bool) (string, []byte, error) {
+func ArmSystem(plat string, fixed, v6, mon bool) (string, []byte, error) {
 	if plat != "hz" && plat != "rpi4" {
 		return "", nil, fmt.Errorf("PLAT=%s?", plat)
 	}
-	name := plat + map[bool]string{true: "-fixed", false: "-dhcp"}[fixed] + map[bool]string{true: "-v6", false: ""}[v6]
+	if mon && plat != "rpi4" {
+		return "", nil, fmt.Errorf("PLAT=%s has no system that says what the machine is doing (MON=1: rpi4)", plat)
+	}
+	name := plat + map[bool]string{true: "-fixed", false: "-dhcp"}[fixed] + map[bool]string{true: "-v6", false: ""}[v6] +
+		map[bool]string{true: "-mon", false: ""}[mon]
 	b, err := builtIn("systems", name+".bin")
 	if err != nil {
 		return name, nil, err
@@ -64,8 +69,8 @@ func shippedArm(name string, system []byte) error {
 		return fmt.Errorf("the system %s built in: %v", name, err)
 	}
 	plat, _, _ := strings.Cut(name, "-")
-	if want := name + armShipped[plat]; Variant(sid.Flags) != want {
-		return fmt.Errorf("the system %s built in is the system %s, not %s: not one to ship", name, Variant(sid.Flags), want)
+	if want := name + armShipped[plat]; sid.Variant() != want {
+		return fmt.Errorf("the system %s built in is the system %s, not %s: not one to ship", name, sid.Variant(), want)
 	}
 	return nil
 }
@@ -73,16 +78,27 @@ func shippedArm(name string, system []byte) error {
 // armShipped: what a shipped system says it is behind its name (mkimage.py: Arm.PLAIN)
 var armShipped = map[string]string{"hz": " CRYPTO TSO", "rpi4": ""}
 
+// armMon: with or without MON: the platforms that have the -mon systems too do both
+// (k15-arm's Makefile: SYSTEMS)
+func armMon(plat string) []bool {
+	if plat == "rpi4" {
+		return []bool{false, true}
+	}
+	return []bool{false}
+}
+
 // ArmSystems: how many systems are built in, every one of them what SHA256SUMS says
 func ArmSystems() (int, error) {
 	n := 0
 	for _, plat := range []string{"hz", "rpi4"} {
 		for _, fixed := range []bool{false, true} {
 			for _, v6 := range []bool{false, true} {
-				if _, _, err := ArmSystem(plat, fixed, v6); err != nil {
-					return n, err
+				for _, mon := range armMon(plat) {
+					if _, _, err := ArmSystem(plat, fixed, v6, mon); err != nil {
+						return n, err
+					}
+					n++
 				}
-				n++
 			}
 		}
 	}
@@ -144,6 +160,7 @@ type SysID struct {
 	Flags, ETagAt, ETagLen byte
 	Robase                 int // where robase is in the file
 	RAMSZ                  uint32
+	Mon                    bool // os.s: VMORE's bit 0: it writes the machine's numbers over the end of port 80's answer
 }
 
 func sysID(system []byte) (SysID, error) {
@@ -158,22 +175,26 @@ func sysID(system []byte) (SysID, error) {
 	if t[4] != dVer {
 		return SysID{}, fmt.Errorf("the system's descriptor is version %d, this tool's %d: a mkimage.py of the same commit", t[4], dVer)
 	}
-	if n%8 != 0 {
-		return SysID{}, fmt.Errorf("that is no k15-arm system (its length)")
+	// (the first word: its low half where robase is, its upper half os.s's VMORE; bit 0: MON)
+	descRO, more := int(binary.LittleEndian.Uint16(t[8:])), binary.LittleEndian.Uint16(t[10:])
+	if n%8 != 0 || more > 1 {
+		return SysID{}, fmt.Errorf("that is no k15-arm system this tool knows (its length, or what else it says it is)")
 	}
-	return SysID{Flags: t[5], ETagAt: t[6], ETagLen: t[7], Robase: n - int(binary.LittleEndian.Uint32(t[8:])),
-		RAMSZ: binary.LittleEndian.Uint32(t[12:])}, nil
+	return SysID{Flags: t[5], ETagAt: t[6], ETagLen: t[7], Robase: n - descRO,
+		RAMSZ: binary.LittleEndian.Uint32(t[12:]), Mon: more&1 != 0}, nil
 }
 
 // Variant: a system's name as make systems gives it (and what else it was made with)
-func Variant(flags byte) string {
+func (sid SysID) Variant() string {
+	flags := sid.Flags
 	plat := "rpi4"
 	if flags&fHZ != 0 {
 		plat = "hz"
 	} else if flags&fVirt != 0 {
 		plat = "virt"
 	}
-	s := plat + map[bool]string{true: "-fixed", false: "-dhcp"}[flags&fOurIP != 0] + map[bool]string{true: "-v6", false: ""}[flags&fOurIP6 != 0]
+	s := plat + map[bool]string{true: "-fixed", false: "-dhcp"}[flags&fOurIP != 0] + map[bool]string{true: "-v6", false: ""}[flags&fOurIP6 != 0] +
+		map[bool]string{true: "-mon", false: ""}[sid.Mon]
 	for _, m := range []struct {
 		n string
 		f byte
@@ -281,15 +302,15 @@ func MkImage(system []byte, gen, ip, ip6 string) ([]byte, error) {
 	fail := func(f string, a ...any) ([]byte, error) { return nil, fmt.Errorf(f, a...) }
 	if (sid.Flags&fOurIP != 0) != (ip != "") {
 		if sid.Flags&fOurIP != 0 {
-			return fail("this system (%s) has an IPv4 address of its own: give one (-4)", Variant(sid.Flags))
+			return fail("this system (%s) has an IPv4 address of its own: give one (-4)", sid.Variant())
 		}
-		return fail("this system (%s) asks a DHCP server for its address: no -4 (or the -fixed system)", Variant(sid.Flags))
+		return fail("this system (%s) asks a DHCP server for its address: no -4 (or the -fixed system)", sid.Variant())
 	}
 	if (sid.Flags&fOurIP6 != 0) != (ip6 != "") {
 		if sid.Flags&fOurIP6 != 0 {
-			return fail("this system (%s) answers on IPv6: give its address (-6)", Variant(sid.Flags))
+			return fail("this system (%s) answers on IPv6: give its address (-6)", sid.Variant())
 		}
-		return fail("this system (%s) has no IPv6: no -6 (or the -v6 system)", Variant(sid.Flags))
+		return fail("this system (%s) has no IPv6: no -6 (or the -v6 system)", sid.Variant())
 	}
 	var d Descriptor
 	if ip != "" {
@@ -361,6 +382,10 @@ func MkImage(system []byte, gen, ip, ip6 string) ([]byte, error) {
 	}
 	if p80 := s["P80_LEN"]; p80 < 1 || p80 >= obMax {
 		return fail("what port 80 says is %d bytes: 1 up to %d (P80=redirect, or a smaller page)", p80, obMax-1)
+	}
+	if o, n := s["P80_OFF"], s["P80_LEN"]; sid.Mon && (o > len(site) || !bytes.HasSuffix(site[o:min(o+n, len(site))], []byte(monLine))) {
+		return fail("this system writes the machine's numbers over the end of what port 80 says, and that is not the line " +
+			"of zeros for them (pack.py: MON=1 with P80=redirect)")
 	}
 	chain := len(eecert)
 	if chain > chainMax {
@@ -465,7 +490,7 @@ func checkImage(sid SysID, at int, img []byte) []string {
 		add("SITE_LEN: the site does not end where the image does")
 		return bad
 	}
-	return append(bad, checkSite(img[site:], d, int64(sid.ETagAt)+int64(sid.ETagLen))...)
+	return append(bad, checkSite(img[site:], d, int64(sid.ETagAt)+int64(sid.ETagLen), sid.Mon)...)
 }
 
 // chainKey: what is wrong with EECERT (blob) for the key (32 bytes, d R mod n), "" if
@@ -518,8 +543,9 @@ func chainKey(blob, key []byte) string {
 // checkSite: what is wrong with the site (its bytes, the image's last) for the descriptor:
 // everything the system reads through a number of the descriptor's or the tables' must lie
 // inside it, so that no number makes it send, compare or read anything else. etag: the bytes
-// a 304 must have for its ETag to be in it. (mkimage.py's check.)
-func checkSite(site []byte, d Descriptor, etag int64) []string {
+// a 304 must have for its ETag to be in it; mon: the system writes its numbers over the end
+// of port 80's answer, which must end with monLine. (mkimage.py's check.)
+func checkSite(site []byte, d Descriptor, etag int64, mon bool) []string {
 	var bad []string
 	add := func(f string, a ...any) []string { bad = append(bad, fmt.Sprintf(f, a...)); return bad }
 	n := int64(len(site))
@@ -531,6 +557,8 @@ func checkSite(site []byte, d Descriptor, etag int64) []string {
 		add("P80_OFF, P80_LEN: 1 up to %d bytes inside the site", obMax-1)
 	} else if int64(d.OBMaxDivP80) != obMax/p80 || int64(d.P80Room) != max(0, 4096-p80) {
 		add("OBMAX_DIV_P80, P80_ROOM: not what P80_LEN makes")
+	} else if mon && !bytes.HasSuffix(site[d.P80Off:int64(d.P80Off)+p80], []byte(monLine)) {
+		add("port 80's answer does not end with the line of zeros this system writes its numbers over")
 	}
 	// the tables (pack.py): the path table, then the responses, 16 bytes each, the last of
 	// them the 400 (so many as A_40x say: 0 up to the largest); each response inside the site

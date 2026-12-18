@@ -9,7 +9,8 @@ certificate, key and address, with the SHA-256 sums their `make systems` gave th
 
 - `internal/k15/systems/x86/`: k15's `x86-{dhcp,fixed}[-v6].bin` (DHCP or an IPv4 address of
   its own, IPv6 or not), and `boot.bin` and `efi.bin`, which make the disk around any of them;
-- `internal/k15/systems/`: k15-arm's `hz-*` and `rpi4-*`, the same variants.
+- `internal/k15/systems/`: k15-arm's `hz-*` and `rpi4-*`, the same variants, and
+  `rpi4-*-mon`, the Pi's that say what the machine is doing (k15-arm's `MON=1`): twelve.
 
 An image is a system with the descriptor, the key, the certificate chain and the site behind
 it (k15's `tools/mkimage.py`, for both). That, and the rest of what their tools do, is
@@ -24,7 +25,7 @@ reach a server: the system's own; and to publish, your host's command.
 |---|---|
 | an x86-64 server | k15's `./k15 publish`, `./k15 pack` (`tools/mkimage.py` on a built-in system) |
 | an ARM64 server | k15-arm's `make PLAT=hz` (`tools/mkimage.py` on a built-in system), `tools/hz.sh`, `tools/efidisk.py` |
-| a Raspberry Pi 4 | k15-arm's `make PLAT=rpi4` (the same), and the card itself |
+| a Raspberry Pi 4 | k15-arm's `make PLAT=rpi4` (the same; with monitoring `MON=1`), and the card itself |
 
 ## The same bytes as k15's tools
 The port makes what k15's tools make, byte for byte:
@@ -47,9 +48,18 @@ the key; and an x86 disk is made of an image that passes alone, as `mkdisk.py` m
 On ARM what port 80 says may be one byte less than `pack.py` allows (262,143 bytes): the
 system finds how much of an answer is built in the low 18 bits of its end.
 
+Monitoring is k15-arm's `MON=1`, as k15's tools know it since `c7f7787`: `pack.py` gives
+port 80's redirect a body, the line `k15 ` and 128 zeros (and refuses `MON=1` with a page);
+a `-mon` system says what it is in the upper half of its SYSID's first word (`VMORE`, bit 0;
+any other bit is refused), and `mkimage.py` makes and passes its image only if port 80's
+answer ends with that line, which the system writes its numbers over. All of it is here
+(`pack.go`, `mkimage.go`), in the tools' words. The page's reader of the numbers (`mon.go`)
+follows k15-arm's `tools/mon.py`, but counts the seconds between two readings by the Pi's
+own count of them, which it makes with the numbers, and not by this machine's clock.
+
 ## Following k15: release.sh
-It follows k15 and k15-arm as they are at the commits `K15Commit` (`5227adf`) and
-`ArmCommit` (`0e0651a`) name, on their main (`internal/k15/versions.go`): their systems, and
+It follows k15 and k15-arm as they are at the commits `K15Commit` (`c7f7787`) and
+`ArmCommit` (`adbd8ae`) name, on their main (`internal/k15/versions.go`): their systems, and
 their tools. `./release.sh` takes what the two are now: it makes their systems
 (`make systems`), copies them here, writes the commits into `versions.go` and this file, and
 runs the tests; it commits nothing. A test says when a checkout's systems differ from those
@@ -59,10 +69,10 @@ built in. The SHA-256 of each k15 tool file the port does in Go is in its tests
 
 ## What differs
 - `made` says on its "packed with:" line that k15-studio packed the site. The rest is
-  what k15's `make` writes at `5227adf`: its commit and assembler are those that made the
-  built-in system (k15 `5227adf`, NASM 3.01), its defines that system's, so
+  what k15's `make` writes at `c7f7787`: its commit and assembler are those that made the
+  built-in system (k15 `c7f7787`, NASM 3.01), its defines that system's, so
   `tools/repro.sh system MADE` in k15 makes the system again from them; the hashes are the
-  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `0e0651a` (GNU as
+  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `adbd8ae` (GNU as
   2.46: `make systems` there makes the built-in systems again).
 - A built-in ARM system must say it is the plain variant of its name (no option of a test,
   no DEBUG, CRYPTO and TSO as its platform has them), as `mkimage.py shipped`
@@ -117,7 +127,8 @@ a site under another machine's `/etc/mime.types`.
   (ARM) against k15's `mkimage.py`, for every built-in system (the same bytes;
   and what both refuse, and why, in the same words, tampered images among it); `MkDisk`
   against `mkdisk.py` on the same images; and the built-in systems against those the
-  checkouts' `make systems` made, and against what k15-arm's `make` assembles;
+  checkouts' `make systems` made, and against what k15-arm's `make` assembles (the Pi's
+  also with `MON=1`: the same `kernel8.img` and `made`);
 - the studio's jobs (`TestJobsForReal`): x86's, ARM's and the Pi's; two of them with a
   certificate folder of your own, which must come out untouched. Run with an empty `PATH`
   (`go test -c -o /tmp/s && PATH= /tmp/s -test.run Real`), this shows that no program is
@@ -126,7 +137,18 @@ a site under another machine's `/etc/mime.types`.
   and certificates against a CA of the test's own, at a site served here;
 - a site that cannot be packed, or a rescue system that takes no key: the machine is left, or
   started, as it was;
-- a stopped job ends what its command left running.
+- a stopped job ends what its command left running;
+- monitoring: the numbers at the end of what port 80 says, the rates of two readings, and
+  a site without them; and `FuzzMon`, for whatever else may answer on a port 80
+  (`go test -run XXX -fuzz FuzzMon -fuzztime 90s .`: no panic, and nothing the page cannot
+  show);
+- `TestVerifyFuzzAgainstPython`: good images of systems built in (ARM, the Pi's with
+  monitoring among them, and x86), each changed at random in up to three places (a number
+  of the descriptor's or the site's tables', the chain's frame, the key, port 80's answer,
+  the system and what it says of itself, the length), with values at an edge. Of every one
+  `VerifyImage` and `VerifyImageX86` say what `mkimage.py verify` says, word for word, and
+  do not panic. 150 of each system in `go test`; `K15_FUZZ=100000` (and `K15_FUZZ_SEED=`)
+  for more.
 
 The comparisons with Python are made where Python has zlib 1.3.1 and brotli 1.2.0, which
 is what the port does: with others (zlib-ng, say) Python's bytes differ, and they are
@@ -173,7 +195,7 @@ Done: the Go program, the local page with its one-time token, getting the image 
 machine (x86-64 and ARM64 servers, the Pi 4's SD card), all of k15's and k15-arm's tools
 in Go, byte-identical (no Python, make, openssl or curl), and the ready-made systems for
 all three, built in: no checkout and no assembler is needed for any of them. k15
-(`5227adf`) and k15-arm (`0e0651a`) each build a system once (`make systems`) that reads
+(`c7f7787`) and k15-arm (`adbd8ae`) each build a system once (`make systems`) that reads
 the site, certificate and key behind it at start. The release workflow builds the one
 download for each system. Not yet: a run on macOS or Windows (it
 builds for them, and nothing it does to make an image needs a program; publishing needs

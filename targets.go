@@ -61,6 +61,7 @@ type Form struct {
 	CardKey     string `json:"cardKey"`  // which card it was, as the list said (see Card.Key)
 	Firmware    string `json:"firmware"` // download, folder
 	FirmwareDir string `json:"firmwareDir"`
+	Mon         bool   `json:"mon"` // monitoring: the system that says on port 80 what the Pi is doing (port 80 then redirects)
 
 	Check bool            `json:"check"` // only say what is wrong, if anything: start nothing
 	Kept  json.RawMessage `json:"form"`  // the form as the page keeps it: kept with a site that was published
@@ -212,8 +213,9 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 	}
 
 	// how the site is served
+	mon := f.Mon && f.Target == "rpi4" // (the numbers take the end of the redirect: no page on port 80 then)
 	p80 := "redirect"
-	if f.Port80 == "page" {
+	if f.Port80 == "page" && !mon {
 		p80 = "page"
 	}
 	hsts := strings.TrimSpace(f.HSTS)
@@ -417,7 +419,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 
 	// what every image is made of
 	b := k15.Build{Cert: cert, OwnCert: f.CertMode == "own", Site: site, Name: f.Name, SANs: sans, IP: ip, IP6: ip6,
-		Pack: k15.PackOptions{P80: p80, HSTS: hsts, Cache: cache, Headers: k15.Headers(headers), Compress: !f.NoCompress}}
+		Pack: k15.PackOptions{P80: p80, HSTS: hsts, Cache: cache, Headers: k15.Headers(headers), Compress: !f.NoCompress, Mon: mon}}
 	s := slug(f.Name)
 	where := "on the address it gets by DHCP"
 	if ip != "" {
@@ -616,11 +618,11 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 		j.results = func() []Result {
 			var r []Result
 			image := Result{Kind: "file", Label: "SD card image", path: img, Name: "k15-" + s + "-rpi4.img", Secret: true,
-				Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)}
+				Text: "Write it with Raspberry Pi Imager: Choose OS, then Use custom, and this file. The Pi serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6, mon)}
 			if card != nil {
 				// (by DHCP its address is known only once it has one: it is looked for on the network)
 				r = append(r, Result{Kind: "pi", Label: "Now the Pi", URL: "https://" + urlHost(f.Name) + "/", Find: ip,
-					Text: "Take the card out, and put it into the Pi (underneath, the slot at the end without ports). Connect the Pi to your router with a network cable, then plug in its power. It serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6)})
+					Text: "Take the card out, and put it into the Pi (underneath, the slot at the end without ports). Connect the Pi to your router with a network cable, then plug in its power. It serves https://" + urlHost(f.Name) + "/ " + where + "." + piNote(ip6, mon)})
 				image.Extra = true
 				image.Label = "The card's image, as a file"
 				image.Text = "The same, for another card: write it with Raspberry Pi Imager (Choose OS, Use custom), or make another card here."
@@ -659,12 +661,17 @@ func orDefault(s, d string) string {
 }
 
 // piNote: what a Pi 4 has not yet been seen to do (k15-arm's docs/status.md): its address
-// from DHCP or built in, and the site over TLS 1.3, it has; IPv6 not yet.
-func piNote(ip6 string) string {
-	if ip6 == "" {
-		return ""
+// from DHCP or built in, and the site over TLS 1.3, it has; IPv6 not yet. And, with
+// monitoring, who can read its numbers.
+func piNote(ip6 string, mon bool) string {
+	s := ""
+	if mon {
+		s = " With monitoring: anyone who reaches its port 80 can read how busy and how warm it is."
 	}
-	return " (k15 has run on a Pi 4 over IPv4; IPv6 has not been tried there yet.)"
+	if ip6 == "" {
+		return s
+	}
+	return s + " (k15 has run on a Pi 4 over IPv4; IPv6 has not been tried there yet.)"
 }
 
 // urlHost: a name as it stands in a URL ([...] around an IPv6 address)

@@ -123,6 +123,7 @@ var packCases = []packCase{
 		write(t, filepath.Join(dir, "only.txt"), []byte("one file, no index"))
 	}},
 	{"empty", PackOptions{P80: "page", Cache: "600", Compress: true}, "x.example", func(t testing.TB, dir string) {}},
+	{"mon", PackOptions{P80: "redirect", Cache: "600", Compress: true, Mon: true}, "pi.example", testSite},
 }
 
 // runPackPy: k15's tools/pack.py, as make runs it
@@ -132,7 +133,8 @@ func runPackPy(t testing.TB, k15, site, out string, opt PackOptions) {
 	if opt.Compress {
 		compress = "1"
 	}
-	cmd.Env = append(os.Environ(), "P80="+opt.P80, "CACHE="+opt.Cache, "HSTS="+opt.HSTS, "HEADERS="+opt.Headers, "COMPRESS="+compress)
+	cmd.Env = append(os.Environ(), "P80="+opt.P80, "CACHE="+opt.Cache, "HSTS="+opt.HSTS, "HEADERS="+opt.Headers, "COMPRESS="+compress,
+		"MON="+map[bool]string{true: "1"}[opt.Mon])
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("pack.py: %v\n%s", err, b)
 	} else {
@@ -183,6 +185,35 @@ func TestPackAgainstPython(t *testing.T) {
 			t.Logf("go: %s", said)
 			sameFiles(t, py, gout, "site.bin", "site.inc", "page80.bin", "site.json")
 		})
+	}
+}
+
+// MON=1 without P80=redirect: both refuse it, in the same words; and with it port 80's answer
+// ends with the line of zeros
+func TestPackMon(t *testing.T) {
+	dir := t.TempDir()
+	site, out := filepath.Join(dir, "site"), filepath.Join(dir, "out")
+	testSite(t, site)
+	os.MkdirAll(out, 0o700)
+	_, err := Pack(context.Background(), site, out, PackOptions{P80: "page", Cache: "600", Compress: true, Mon: true})
+	if err == nil || !strings.Contains(err.Error(), "MON=1 goes with P80=redirect") {
+		t.Fatalf("MON with a page: %v", err)
+	}
+	if _, err := Pack(context.Background(), site, out, PackOptions{P80: "redirect", Cache: "600", Mon: true}); err != nil {
+		t.Fatal(err)
+	}
+	if p80, _ := os.ReadFile(filepath.Join(out, "page80.bin")); !bytes.HasSuffix(p80, []byte("Content-Length: 133\r\n\r\nk15 "+strings.Repeat("0", 128)+"\n")) {
+		t.Errorf("port 80 says %q", p80)
+	}
+	if len(monLine) != 133 {
+		t.Errorf("monLine is %d bytes", len(monLine))
+	}
+	k15 := k15Checkout(t)
+	cmd := exec.Command("python3", "-B", filepath.Join(k15, "tools", "pack.py"), site, t.TempDir())
+	cmd.Env = append(os.Environ(), "P80=page", "MON=1")
+	msg, perr := cmd.CombinedOutput()
+	if want := "pack.py: " + strings.TrimPrefix(err.Error(), "pack: "); perr == nil || strings.TrimSpace(string(msg)) != want {
+		t.Errorf("pack.py: %v %q, ours %q", perr, msg, want)
 	}
 }
 

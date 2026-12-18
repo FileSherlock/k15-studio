@@ -13,7 +13,7 @@ import (
 // that is said anew for each publish, or no later one would have the server prove itself.
 var (
 	keptText  = []string{"site", "name", "sans", "ip", "ip6", "host", "hcloudServer", "hcloudKey", "linodeId", "linodeHelper", "linodeK15", "hcloudArm", "disk", "email", "sshKey", "certDir", "firmwareDir", "hsts", "cache", "headers"}
-	keptFlags = []string{"staging", "compress"}
+	keptFlags = []string{"staging", "compress", "mon"}
 	keptOneOf = map[string][]string{
 		"target":    {"x86", "arm", "rpi4"},
 		"fixed":     {"0", "1"},

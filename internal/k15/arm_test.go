@@ -32,34 +32,63 @@ func armCheckout(t testing.TB) string {
 	return d
 }
 
-// The systems built in: all eight, each what SHA256SUMS says and what its name says it is
-func TestArmSystemsBuiltIn(t *testing.T) {
-	n, err := ArmSystems()
-	if err != nil || n != 8 {
-		t.Fatalf("%d systems: %v", n, err)
-	}
+// armVariants: every system built in: the platform, an address of its own, IPv6, MON
+type armVariant struct {
+	plat           string
+	fixed, v6, mon bool
+}
+
+func armVariants() (all []armVariant) {
 	for _, plat := range []string{"hz", "rpi4"} {
 		for _, fixed := range []bool{false, true} {
 			for _, v6 := range []bool{false, true} {
-				name, sys, err := ArmSystem(plat, fixed, v6)
-				if err != nil {
-					t.Fatal(err)
-				}
-				sid, err := sysID(sys)
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-				if v := Variant(sid.Flags); v != name && !strings.HasPrefix(v, name+" ") || sid.Flags&fTest != 0 || sid.Flags&fDebug != 0 {
-					t.Errorf("%s is the system %s", name, v)
+				for _, mon := range armMon(plat) {
+					all = append(all, armVariant{plat, fixed, v6, mon})
 				}
 			}
 		}
 	}
-	if _, _, err := ArmSystem("virt", false, false); err == nil {
+	return all
+}
+
+// The systems built in: all twelve (the Pi's also with MON), each what SHA256SUMS says and
+// what its name says it is
+func TestArmSystemsBuiltIn(t *testing.T) {
+	n, err := ArmSystems()
+	if err != nil || n != 12 || len(armVariants()) != 12 {
+		t.Fatalf("%d systems: %v", n, err)
+	}
+	for _, v := range armVariants() {
+		name, sys, err := ArmSystem(v.plat, v.fixed, v.v6, v.mon)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid, err := sysID(sys)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if v := sid.Variant(); v != name && !strings.HasPrefix(v, name+" ") || sid.Flags&fTest != 0 || sid.Flags&fDebug != 0 {
+			t.Errorf("%s is the system %s", name, v)
+		}
+		if sid.Mon != v.mon || strings.HasSuffix(name, "-mon") != v.mon {
+			t.Errorf("%s: MON %v", name, sid.Mon)
+		}
+	}
+	if _, _, err := ArmSystem("virt", false, false, false); err == nil {
 		t.Error("a virt system")
 	}
+	if _, _, err := ArmSystem("hz", false, false, true); err == nil {
+		t.Error("an hz system with MON")
+	}
+	// (a plain system that said it were the MON one is not the one of its name, and the other way round)
+	_, pi, _ := ArmSystem("rpi4", false, false, false)
+	b := append([]byte(nil), pi...)
+	b[len(b)-sysIDLen+10] ^= 1
+	if err := shippedArm("rpi4-dhcp", b); err == nil || !strings.Contains(err.Error(), "rpi4-dhcp-mon, not rpi4-dhcp: not one to ship") {
+		t.Errorf("MON in a plain system's place: %v", err)
+	}
 	// a system for tests (or with DEBUG, or without CRYPTO on hz) is none to ship, whatever its name
-	_, hz, _ := ArmSystem("hz", false, false)
+	_, hz, _ := ArmSystem("hz", false, false, false)
 	for flag, what := range map[byte]string{fTest: "test options", fDebug: "DEBUG", fCrypto: "no CRYPTO", fOurIP6: "another variant"} {
 		b := append([]byte(nil), hz...)
 		b[len(b)-sysIDLen+5] ^= flag
@@ -266,41 +295,46 @@ func TestMkImageAgainstPython(t *testing.T) {
 		{"small", armGen(t, []string{"a.test"}, small, PackOptions{P80: "page", Cache: "600", Compress: true})},
 		{"redirect, many names", armGen(t, many, small, PackOptions{P80: "redirect", Cache: "60", HSTS: "300", Headers: "X-A: 1;;", Compress: true})},
 		{"5 MiB", armGen(t, []string{"192.0.2.9"}, big, PackOptions{P80: "page", Cache: "600"})},
+		{"mon", armGen(t, many, small, PackOptions{P80: "redirect", Cache: "60", HSTS: "300", Compress: true, Mon: true})},
 	}
-	for _, plat := range []string{"hz", "rpi4"} {
-		for _, fixed := range []bool{false, true} {
-			for _, v6 := range []bool{false, true} {
-				name, sys, _ := ArmSystem(plat, fixed, v6)
-				ip, ip6 := map[bool]string{true: "192.0.2.7"}[fixed], map[bool]string{true: "2001:db8::7"}[v6]
-				for _, g := range gens {
-					got, err := MkImage(sys, g.gen, ip, ip6)
-					want, msg := pyMkImage(t, k15, sys, g.gen, ip, ip6)
-					if err != nil || msg != "" {
-						t.Fatalf("%s, %s: MkImage: %v; mkimage.py: %s", name, g.name, err, msg)
-					}
-					if !bytes.Equal(got, want) {
-						at := 0
-						for at < len(got) && at < len(want) && got[at] == want[at] {
-							at++
-						}
-						t.Errorf("%s, %s: the images differ at byte %d (%d, %d bytes)", name, g.name, at, len(got), len(want))
-						continue
-					}
-					if _, _, err := VerifyImage(sys, want); err != nil {
-						t.Errorf("%s, %s: VerifyImage of mkimage.py's: %v", name, g.name, err)
-					}
-					if m := pyVerify(t, k15, sys, got); m != "" {
-						t.Errorf("%s, %s: mkimage.py verify of ours: %s", name, g.name, m)
-					}
+	for _, v := range armVariants() {
+		name, sys, _ := ArmSystem(v.plat, v.fixed, v.v6, v.mon)
+		ip, ip6 := map[bool]string{true: "192.0.2.7"}[v.fixed], map[bool]string{true: "2001:db8::7"}[v.v6]
+		for _, g := range gens {
+			got, err := MkImage(sys, g.gen, ip, ip6)
+			want, msg := pyMkImage(t, k15, sys, g.gen, ip, ip6)
+			if v.mon && g.name != "mon" { // (a MON system and a site without the line: both refuse, in the same words)
+				if err == nil || err.Error() != msg || !strings.Contains(msg, "the line of zeros") {
+					t.Errorf("%s, %s:\n MkImage: %v\n  python: %s", name, g.name, err, msg)
 				}
+				continue
+			}
+			if err != nil || msg != "" {
+				t.Fatalf("%s, %s: MkImage: %v; mkimage.py: %s", name, g.name, err, msg)
+			}
+			if !bytes.Equal(got, want) {
+				at := 0
+				for at < len(got) && at < len(want) && got[at] == want[at] {
+					at++
+				}
+				t.Errorf("%s, %s: the images differ at byte %d (%d, %d bytes)", name, g.name, at, len(got), len(want))
+				continue
+			}
+			if _, _, err := VerifyImage(sys, want); err != nil {
+				t.Errorf("%s, %s: VerifyImage of mkimage.py's: %v", name, g.name, err)
+			}
+			if m := pyVerify(t, k15, sys, got); m != "" {
+				t.Errorf("%s, %s: mkimage.py verify of ours: %s", name, g.name, m)
 			}
 		}
 	}
 
 	// what both refuse
-	_, dhcp, _ := ArmSystem("hz", false, false)
-	_, fixed, _ := ArmSystem("hz", true, false)
-	_, v6, _ := ArmSystem("rpi4", false, true)
+	_, dhcp, _ := ArmSystem("hz", false, false, false)
+	_, fixed, _ := ArmSystem("hz", true, false, false)
+	_, v6, _ := ArmSystem("rpi4", false, true, false)
+	more := append([]byte(nil), dhcp...) // (the upper half of SYSID's first word: a bit this tool does not know)
+	more[len(more)-sysIDLen+10] |= 2
 	g := gens[0].gen
 	edited := func(file, from, to string) string {
 		d := t.TempDir()
@@ -346,6 +380,7 @@ func TestMkImageAgainstPython(t *testing.T) {
 		{"a chain too long", dhcp, longChain(), "", ""},
 		{"no EDC", dhcp, edited("regs.inc", "EDC: db", "EDX: db"), "", ""},
 		{"not a system", dhcp[:len(dhcp)-8], g, "", ""},
+		{"a system that says more of itself", more, g, "", ""},
 	} {
 		_, err := MkImage(c.sys, c.gen, c.ip, c.ip6)
 		_, msg := pyMkImage(t, k15, c.sys, c.gen, c.ip, c.ip6)
@@ -365,16 +400,22 @@ func TestVerifyAgainstPython(t *testing.T) {
 	site := filepath.Join(t.TempDir(), "site")
 	testSite(t, site)
 	gen := armGen(t, []string{"v.test"}, site, PackOptions{P80: "page", Cache: "600", Compress: true})
+	genMon := armGen(t, []string{"v.test"}, site, PackOptions{P80: "redirect", Cache: "600", Compress: true, Mon: true})
 	field := map[string]int{"ROLAST": 0, "BSSOFF": 4, "OURIP": 8, "EECERT_LEN": 12, "IP6": 16, "SITE_OFF": 32, "SITE_LEN": 36,
 		"PT_MASK": 40, "AT_OFF": 44, "P80_OFF": 48, "P80_LEN": 52, "OBMAX_DIV_P80": 56, "P80_ROOM": 60, "A_400": 68, "IP6S": 70, "HS_SHIFT": 72}
 	for _, c := range []struct {
-		plat      string
-		fixed, v6 bool
-		ip, ip6   string
-	}{{"hz", false, false, "", ""}, {"hz", true, true, "192.0.2.3", "2001:db8::3"}, {"rpi4", true, false, "192.0.2.4", ""}, {"rpi4", false, true, "", "2001:db8::4"}} {
-		name, sys, _ := ArmSystem(c.plat, c.fixed, c.v6)
+		plat           string
+		fixed, v6, mon bool
+		ip, ip6        string
+	}{{"hz", false, false, false, "", ""}, {"hz", true, true, false, "192.0.2.3", "2001:db8::3"}, {"rpi4", true, false, false, "192.0.2.4", ""},
+		{"rpi4", false, true, false, "", "2001:db8::4"}, {"rpi4", false, false, true, "", ""}, {"rpi4", true, true, true, "192.0.2.5", "2001:db8::5"}} {
+		name, sys, _ := ArmSystem(c.plat, c.fixed, c.v6, c.mon)
 		t.Run(name, func(t *testing.T) {
 			t.Parallel() // (Python, a hundred times)
+			gen := gen
+			if c.mon {
+				gen = genMon
+			}
 			img, err := MkImage(sys, gen, c.ip, c.ip6)
 			if err != nil {
 				t.Fatal(err)
@@ -409,6 +450,17 @@ func TestVerifyAgainstPython(t *testing.T) {
 			poke("a zero not 0", at+dKey-1, 1, 1)
 			poke("the key", at+dKey, uint32(img[at+dKey])^1, 1)
 			refused := tamper(t, cases, img, at, sid.Robase)
+			if c.mon { // (verifytest.py's two cases for a MON system)
+				d, _ := readDescriptor(img[at:])
+				end := sid.Robase + int(d.SiteOff+d.P80Off+d.P80Len)
+				poke("port 80's answer without the line of zeros for the machine's numbers", end-2, 0x31, 1)
+				b := append([]byte(nil), img...)
+				for i, v := range []uint32{d.P80Off + d.P80Len - 8, 8, obMax / 8, 4096 - 8} {
+					binary.LittleEndian.PutUint32(b[at+field["P80_OFF"]+4*i:], v)
+				}
+				cases["port 80's answer shorter than that line"] = b
+				refused = append(refused, "port 80's answer without the line of zeros for the machine's numbers", "port 80's answer shorter than that line")
+			}
 			poke("EECERT", at+dEECERT, 9, 1)
 			poke("a code byte", 0x200, uint32(img[0x200])^1, 1)
 			poke("the PE header", 0x40, uint32(img[0x40])^1, 1)
@@ -449,8 +501,10 @@ func TestArmAgainstMake(t *testing.T) {
 	}{
 		{"hz", "arm.test", "192.0.2.60", "2001:db8::60", PackOptions{P80: "redirect", Cache: "600", Compress: true}},
 		{"rpi4", "pi.test", "", "", PackOptions{P80: "page", Cache: "600", HSTS: "300", Headers: "X-A: 1\nX-B: 2", Compress: true}},
+		{"rpi4", "mon.test", "", "", PackOptions{P80: "redirect", Cache: "600", Compress: true, Mon: true}},
+		{"rpi4", "192.0.2.61", "192.0.2.61", "2001:db8::61", PackOptions{P80: "redirect", Cache: "600", HSTS: "300", Compress: true, Mon: true}},
 	} {
-		t.Run(c.plat, func(t *testing.T) {
+		t.Run(c.plat+" "+c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			site, cert := filepath.Join(dir, "site"), filepath.Join(dir, "cert")
 			testSite(t, site)
@@ -459,7 +513,7 @@ func TestArmAgainstMake(t *testing.T) {
 			}
 			mk, gout := filepath.Join(dir, "mk"), filepath.Join(dir, "go")
 			cmd := exec.Command("make", "-s", "-C", arm, "PLAT="+c.plat, "B="+mk, "CERT="+cert, "K15="+k15, "NAME="+c.name,
-				"IP="+c.ip, "IP6="+c.ip6, "SITE="+site)
+				"IP="+c.ip, "IP6="+c.ip6, "SITE="+site, "MON="+map[bool]string{true: "1", false: "0"}[c.opt.Mon])
 			compress := "1"
 			if !c.opt.Compress {
 				compress = "0"
@@ -555,7 +609,7 @@ func TestHZDeploy(t *testing.T) {
 	if rerr != nil || !bytes.Equal(img, got) || len(img) == 0 {
 		t.Fatalf("the image on the server is not the image (%v)", rerr)
 	}
-	_, sys, _ := ArmSystem("hz", true, false)
+	_, sys, _ := ArmSystem("hz", true, false, false)
 	if _, _, err := VerifyImage(sys, img); err != nil {
 		t.Errorf("the image is not one of the hz-fixed system: %v", err)
 	}

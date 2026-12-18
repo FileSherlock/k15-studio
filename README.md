@@ -97,6 +97,19 @@ answering is said in red, and in a notification of the browser's, where you allo
 the network when it is not where it was, and the list keeps where it was found. Nothing is
 asked while the page is closed or hidden.
 
+A Pi whose card was written with Monitoring ticked (under More settings; off as it comes)
+says more there: its temperature, what its firmware complains of (too little voltage, the
+clock capped, throttled, the soft temperature limit; nothing if it is content), how busy
+each processor was, handshakes and requests a second, how long it has been up, and frames
+lost. The rates are those since the page asked before (a minute; the first time, two
+seconds). The Pi writes these numbers over the end of what its port 80 says, which then
+always sends visitors to https://; the page reads them there (as k15-arm's `tools/mon.py`
+does). Anyone who reaches port 80 can read them, and nothing signs them: do not tick it for
+a Pi whose numbers are nobody's business. A site without them shows what it did before.
+Seen on a Pi 4 started over the network with such a system (k15-arm `adbd8ae`): the page
+showed its numbers, the same as `mon.py` did; a card written with the tick has not been
+tried in a Pi yet.
+
 ### Stopping
 Quit in the page, or Ctrl-C in the terminal, ends the program. Ctrl-C (or Stop) ends a job as
 it is: what it started is stopped too (SIGTERM, then SIGKILL after five seconds), and a

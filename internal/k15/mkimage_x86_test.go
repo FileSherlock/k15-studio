@@ -167,7 +167,7 @@ func TestMkImageX86AgainstPython(t *testing.T) {
 	}
 
 	// (what mkimage.py takes as what it is, this does not: a k15-arm system)
-	if _, arm, _ := ArmSystem("hz", false, false); true {
+	if _, arm, _ := ArmSystem("hz", false, false, false); true {
 		if _, err := MkImageX86(arm, gens[0].gen, "", ""); err == nil {
 			t.Error("MkImageX86 takes a k15-arm system")
 		}

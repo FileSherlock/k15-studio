@@ -273,7 +273,7 @@ func (b *Build) ArmPack(e Env) error {
 // ArmImage: OUT/kernel8.img, of the system for plat and this build's addresses (and the
 // system itself as OUT/system.bin, as make leaves it: it holds no secret)
 func (b *Build) ArmImage(e Env, plat string) error {
-	name, system, err := ArmSystem(plat, b.IP != "", b.IP6 != "")
+	name, system, err := ArmSystem(plat, b.IP != "", b.IP6 != "", b.Pack.Mon)
 	if err != nil {
 		return err
 	}
@@ -329,7 +329,7 @@ func ArmMade(out string, o PackOptions, headersEnv string) (string, error) {
 		return "", errors.New("made: the image does not end with the site")
 	}
 	// (the Makefile's ASFLAGS, as it says them: TEST, VIRT, HZ, then the options, CRYPTO and
-	// the variant; a shipped system has no option)
+	// the variant, MON last; a shipped system has no option)
 	bit := func(f byte) int {
 		if sid.Flags&f != 0 {
 			return 1
@@ -344,6 +344,9 @@ func ArmMade(out string, o PackOptions, headersEnv string) (string, error) {
 		if sid.Flags&m.f != 0 {
 			defines += " --defsym " + m.d
 		}
+	}
+	if sid.Mon {
+		defines += " --defsym MON=1"
 	}
 	ourip, ip6 := "none", "none"
 	if d.OURIP != 0 {
@@ -387,7 +390,7 @@ without its key, sha256 of
   the system (%d bytes): %s
   the site (%d bytes): %s
   the image (%d bytes): %s
-`, ArmSource, ArmAssembler, Variant(sid.Flags), len(system), sha256hex(system), defines, desc,
+`, ArmSource, ArmAssembler, sid.Variant(), len(system), sha256hex(system), defines, desc,
 		sha256hex(gen), pyStrip(string(name)), orDefault(o.P80, "page"), o.HSTS, o.Cache, compress, headersEnv, PackedWith,
 		key, at, len(system), sha256hex(system), len(site), sha256hex(site), len(image), sha256hex(image))
 	return text, os.WriteFile(filepath.Join(out, "made"), []byte(text), 0o666)

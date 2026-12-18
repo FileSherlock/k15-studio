@@ -338,7 +338,7 @@ func checkImageX86(flags byte, load uint32, at int, img []byte) []string {
 	if ee+chain+int64(d.SiteLen) != total {
 		return add("SITE_LEN: the site does not end where the image does")
 	}
-	return append(bad, checkSite(img[ee+chain:], d.Descriptor, x86ETagAt+x86ETagN)...)
+	return append(bad, checkSite(img[ee+chain:], d.Descriptor, x86ETagAt+x86ETagN, false)...)
 }
 
 // LocateX86: where the system of an image ends (DESC), found from the image alone: the SYSID

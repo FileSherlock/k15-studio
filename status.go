@@ -18,7 +18,8 @@ import (
 // Your sites, and whether they answer: the published ones (published.json) and the Pis a
 // card was written for here (pis.json). While the page is open it asks every minute
 // (/api/status); nothing is asked when it is closed, and nothing is sent anywhere but to
-// the sites themselves.
+// the sites themselves. A Pi made with monitoring is also asked on port 80 what it is doing
+// (mon.go).
 
 // A Pi a card was written for
 type PiSite struct {
@@ -92,6 +93,7 @@ type Status struct {
 	Until time.Time `json:"until,omitzero"`  // its certificate's end, as it sent it
 	Note  string    `json:"note,omitempty"`  // what is wrong, though it answers; or why it does not
 	Moved bool      `json:"moved,omitempty"` // a Pi by DHCP: found at another address than before
+	Mon   *Mon      `json:"mon,omitempty"`   // a Pi made with monitoring: what it says it is doing (mon.go)
 }
 
 var lastScan struct {
@@ -111,7 +113,14 @@ func (st *Studio) apiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, p := range pis {
 		wg.Add(1)
-		go func() { defer wg.Done(); out[len(pub)+i] = st.checkPi(ctx, p) }()
+		go func() {
+			defer wg.Done()
+			s := st.checkPi(ctx, p)
+			if s.Up && s.Addr != "" { // (one made with monitoring says more on port 80: any other, nothing)
+				s.Mon = readMon(ctx, p.Name, net.JoinHostPort(s.Addr, "80"))
+			}
+			out[len(pub)+i] = s
+		}()
 	}
 	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{"sites": out, "at": time.Now()})

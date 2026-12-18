@@ -33,7 +33,12 @@ type PackOptions struct {
 	HSTS     string // seconds, or ""
 	Headers  string // HEADERS: lines, separated by newlines or by ";;"
 	Compress bool   // COMPRESS != "0"
+	Mon      bool   // MON == "1" (with P80 redirect): port 80's answer gets a body, monLine
 }
+
+// monLine: MON=1: what port 80's answer ends with, "k15 ", 128 zeros and a newline, for a
+// system that writes what the machine is doing there (k15-arm's MON=1: its src/mon.s)
+var monLine = "k15 " + strings.Repeat("0", 128) + "\n"
 
 var types = map[string]string{
 	".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
@@ -484,6 +489,9 @@ func Pack(ctx context.Context, site, out string, opt PackOptions) (string, error
 	if b, err := os.ReadFile(filepath.Join(out, "name")); err == nil {
 		name = pyStrip(string(b))
 	}
+	if opt.Mon && opt.P80 != "redirect" {
+		return "", errors.New("pack: MON=1 goes with P80=redirect: the machine's numbers take the end of what port 80 says")
+	}
 	var p80 []byte
 	switch {
 	case opt.P80 == "redirect":
@@ -491,7 +499,11 @@ func Pack(ctx context.Context, site, out string, opt PackOptions) (string, error
 		if strings.Contains(name, ":") {
 			host = "[" + name + "]"
 		}
-		p80 = p.response("301 Moved Permanently", [][]byte{[]byte("Server: k15"), []byte("Location: https://" + host + "/")}, nil)
+		var body []byte
+		if opt.Mon {
+			body = []byte(monLine)
+		}
+		p80 = append(p.response("301 Moved Permanently", [][]byte{[]byte("Server: k15"), []byte("Location: https://" + host + "/")}, body), body...)
 	case front != nil:
 		p80 = append(p.page("200 OK", front.ctype, front.body), front.body...)
 	default:

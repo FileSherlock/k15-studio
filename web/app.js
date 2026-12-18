@@ -92,7 +92,7 @@ const defaults = {
   host: "", provider: "hetzner", hcloudServer: "", hcloudKey: "", linodeId: "", linodeHelper: "", linodeK15: "", hcloudArm: "",
   rescue: "", boot: "", disk: "", email: "", staging: false, sshKey: "",
   certMode: "private", certDir: "", firmware: "download", firmwareDir: "",
-  port80: "redirect", hsts: "", cacheMode: "age", cache: "", headers: "", compress: true,
+  port80: "redirect", hsts: "", cacheMode: "age", cache: "", headers: "", compress: true, mon: false,
   actionFor: {},
 };
 
@@ -364,7 +364,7 @@ function pickLinode(chosen) {
 // showChanged: what under More settings is not as it comes, said while that is folded
 const moreNames = {
   sans: "more names", ip6: "IPv6", ip: "fixed address", sshKey: "SSH key", disk: "disk", email: "e-mail", staging: "test certificate",
-  firmware: "own firmware", port80: "port 80", hsts: "HSTS", cacheMode: "caching", cache: "caching", headers: "headers", compress: "no compression",
+  firmware: "own firmware", port80: "port 80", hsts: "HSTS", cacheMode: "caching", cache: "caching", headers: "headers", compress: "no compression", mon: "monitoring",
 };
 function showChanged() {
   const v = readForm();
@@ -412,6 +412,10 @@ function update() {
     if (el.dataset.showFirmware !== undefined) show &&= has("showFirmware", ctx.firmware);
     el.hidden = !show;
   }
+  // (a Pi with monitoring: its numbers take the end of port 80's redirect, so no page there)
+  const mon = target === "rpi4" && $("#mon").checked;
+  if (mon) setRadio("port80", "redirect");
+  $$('input[name="port80"]', form).forEach(r => { r.disabled = mon; });
   const pick = picker();
   $("#hostRow").hidden = !!pick;
   const arm = $("#armPickRow");
@@ -593,6 +597,7 @@ function formBody() {
     sshKey: v.sshKey.trim(),
     firmware: v.firmware,
     firmwareDir: v.firmwareDir.trim(),
+    mon: target === "rpi4" && v.mon,
     card: target === "rpi4" && cardPicked() ? cardPicked().value : "",
     cardKey: target === "rpi4" && cardPicked() ? cardPicked().dataset.key : "",
   };
@@ -861,10 +866,28 @@ function piItem(p) {
 let status = {}, statusTimer = null, statusAt = null;
 const wasUp = {};
 function statusLine(name) {
-  const span = document.createElement("span");
-  span.className = "status";
-  span.dataset.site = name;
-  return span;
+  const f = document.createDocumentFragment();
+  for (const c of ["status", "mon"]) {
+    const span = document.createElement("span");
+    span.className = c;
+    span.dataset.site = name;
+    f.append(span);
+  }
+  return f;
+}
+// monWords: what a Pi made with monitoring says it is doing (its port 80; the rates are
+// those since it was asked before)
+function monWords(m) {
+  const two = n => String(n).padStart(2, "0");
+  const rate = n => n < 10 ? String(Math.round(n * 10) / 10) : String(Math.round(n));
+  const w = [];
+  if (m.temp) w.push(m.temp.toFixed(1) + " \u00b0C");
+  if (m.firmware) w.push("its firmware says: " + m.firmware + (m.earlier ? " (earlier, not now)" : ""));
+  if (m.rates && m.busy && m.busy.length) w.push("busy " + m.busy.map(b => b + "%").join(" "));
+  if (m.rates) w.push(`${rate(m.hs)} handshakes and ${rate(m.req)} requests a second`);
+  w.push(`up ${Math.floor(m.up / 86400)} d ${two(Math.floor(m.up / 3600) % 24)}:${two(Math.floor(m.up / 60) % 60)}`,
+    m.lost ? m.lost + " frames lost" : "no frame lost");
+  return w.join(" \u00b7 ");
 }
 function watchStatus() {
   const any = ((state && state.published) || []).length + ((state && state.pis) || []).length > 0;
@@ -904,6 +927,12 @@ function showStatus() {
     const days = s.until ? Math.floor((new Date(s.until) - Date.now()) / 86400000) : null;
     span.textContent = `Answers, in ${s.ms} ms` + (s.kind === "pi" && s.addr ? ` at ${s.addr}` : "")
       + (days !== null && days < 30 ? ` \u00b7 its certificate ends in ${days} days` : "") + (s.note ? ". " + s.note : "");
+  }
+  for (const span of $$("#sites .mon")) {
+    const s = status[span.dataset.site];
+    span.textContent = s && s.up && s.mon ? monWords(s.mon) : "";
+    span.classList.toggle("warn", !!(s && s.mon && s.mon.firmware && !s.mon.earlier));
+    span.title = s && s.mon && s.mon.rates ? `Each processor, and the rates, over the last ${s.mon.over} seconds` : "";
   }
   $("#statusAt").textContent = statusAt ? "Asked at " + statusAt.toLocaleTimeString() + ", every minute while this page is open." : "";
   $("#notifyBtn").hidden = !("Notification" in window) || Notification.permission !== "default" || $("#published").hidden;
