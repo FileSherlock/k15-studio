@@ -48,6 +48,9 @@ func Made(out string, o PackOptions, headersEnv string) (string, error) {
 	if sid.Flags&fOurIP6 != 0 {
 		defines = append(defines, "-DOURIP6")
 	}
+	if sid.Mon {
+		defines = append(defines, "-DMON")
+	}
 	defines = append(defines, fmt.Sprintf("-DDELTA=%d", sid.Load-0x100000))
 	ourip, ip6 := "none", "none"
 	if d.OURIP != 0 {
@@ -84,7 +87,7 @@ system: %s, %d bytes, sha256 %s
 defines: %s
 descriptor: %s
 chain: %s
-site: NAME=%s P80=%s HSTS=%s CACHE=%s COMPRESS=%s HEADERS=%s
+site: NAME=%s P80=%s HSTS=%s CACHE=%s COMPRESS=%s HEADERS=%s%s
 packed with: %s
 key: %s at %d
 without its key, sha256 of
@@ -92,9 +95,17 @@ without its key, sha256 of
   the site (%d bytes): %s
   the image (%d bytes): %s
 `, K15Source, SystemsAssembler, X86Variant(sid.Flags), len(system), sha256hex(system), strings.Join(defines, " "), desc,
-		sha256hex(gen), pyStrip(string(name)), orDefault(o.P80, "page"), o.HSTS, o.Cache, compress, headersEnv, PackedWith,
+		sha256hex(gen), pyStrip(string(name)), orDefault(o.P80, "page"), o.HSTS, o.Cache, compress, headersEnv, madeMon(o), PackedWith,
 		key, at, len(system), sha256hex(system), len(site), sha256hex(site), len(image), sha256hex(image))
 	return text, os.WriteFile(filepath.Join(out, "made"), []byte(text), 0o666)
+}
+
+// madeMon: what made's site line ends with for a site packed with MON=1
+func madeMon(o PackOptions) string {
+	if o.Mon {
+		return " MON=1"
+	}
+	return ""
 }
 
 // PackedWith: what made says packed the site

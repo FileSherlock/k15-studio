@@ -87,12 +87,14 @@ const (
 	x86ETagAt = 33        // where pack.py puts a 304's ETag,
 	x86ETagN  = 18        //   and its length
 	mb2       = 0x200000
+	fX86Mon   = 4 // VFLAGS: the variant that writes the machine's numbers (os.asm: MON; an Arm system's HZ)
 )
 
 // X86SysID: what an x86 system's last 16 bytes say that an image depends on
 type X86SysID struct {
 	Flags byte
 	Load  uint32 // where it is loaded: 1 MiB and DELTA
+	Mon   bool   // os.asm: MON: it writes the machine's numbers over the end of port 80's answer
 }
 
 func x86SysID(system []byte) (X86SysID, error) {
@@ -111,12 +113,13 @@ func x86SysID(system []byte) (X86SysID, error) {
 	if n > 0x10000 || t[6] != x86ETagAt || t[7] != x86ETagN || lowMax != x86LowMax || load < 0x100000 || load >= 0x101000 {
 		return X86SysID{}, fmt.Errorf("the system is not one this tool knows (its length, its ETag place, its room, or where it is loaded)")
 	}
-	return X86SysID{Flags: t[5], Load: load}, nil
+	return X86SysID{Flags: t[5], Load: load, Mon: t[5]&fX86Mon != 0}, nil
 }
 
 // X86Variant: an x86 system's name as make systems gives it (and what else it was made with)
 func X86Variant(flags byte) string {
-	s := "x86" + map[bool]string{true: "-fixed", false: "-dhcp"}[flags&fOurIP != 0] + map[bool]string{true: "-v6", false: ""}[flags&fOurIP6 != 0]
+	s := "x86" + map[bool]string{true: "-fixed", false: "-dhcp"}[flags&fOurIP != 0] + map[bool]string{true: "-v6", false: ""}[flags&fOurIP6 != 0] +
+		map[bool]string{true: "-mon", false: ""}[flags&fX86Mon != 0]
 	for _, m := range []struct {
 		n   string
 		yes bool
@@ -241,6 +244,10 @@ func MkImageX86(system []byte, gen, ip, ip6 string) ([]byte, error) {
 	if p80 < 1 || p80 >= obMax {
 		return fail("what port 80 says is %d bytes: 1 up to %d (P80=redirect, or a smaller page)", p80, obMax-1)
 	}
+	if o := s["P80_OFF"]; sid.Mon && (o > len(site) || !bytes.HasSuffix(site[o:min(o+p80, len(site))], []byte(monLine))) {
+		return fail("this system writes the machine's numbers over the end of what port 80 says, and that is not the line " +
+			"of zeros for them (pack.py: MON=1 with P80=redirect)")
+	}
 	chain := len(eecert)
 	if chain > chainMax {
 		return fail("the certificate chain is %d bytes: no more than %d", chain, chainMax)
@@ -338,7 +345,7 @@ func checkImageX86(flags byte, load uint32, at int, img []byte) []string {
 	if ee+chain+int64(d.SiteLen) != total {
 		return add("SITE_LEN: the site does not end where the image does")
 	}
-	return append(bad, checkSite(img[ee+chain:], d.Descriptor, x86ETagAt+x86ETagN, false)...)
+	return append(bad, checkSite(img[ee+chain:], d.Descriptor, x86ETagAt+x86ETagN, flags&fX86Mon != 0)...)
 }
 
 // LocateX86: where the system of an image ends (DESC), found from the image alone: the SYSID

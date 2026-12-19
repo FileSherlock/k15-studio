@@ -3,10 +3,13 @@ package k15
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -112,6 +115,144 @@ func TestX86AgainstMake(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// x86MonSystem: k15's system made with MON=1 (x86-dhcp-mon: make systems makes none, so
+// none is built in), assembled by the checkout's make; nil where there is no make or nasm
+var x86Mon struct {
+	once sync.Once
+	sys  []byte
+	err  error
+}
+
+func x86MonSystem(t testing.TB, k15 string) []byte {
+	for _, p := range []string{"make", "nasm"} {
+		if _, err := exec.LookPath(p); err != nil {
+			return nil
+		}
+	}
+	x86Mon.once.Do(func() {
+		dir, err := os.MkdirTemp("", "k15mon")
+		if err != nil {
+			x86Mon.err = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		cmd := exec.Command("make", "-s", "-C", k15, "B="+dir, "MON=1", "IP=", "IP6=", "system")
+		cmd.Env = append(os.Environ(), "MAKEFLAGS=")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			x86Mon.err = fmt.Errorf("make MON=1 system: %v\n%s", err, out)
+			return
+		}
+		x86Mon.sys, x86Mon.err = os.ReadFile(filepath.Join(dir, "sys", "system.bin"))
+	})
+	if x86Mon.err != nil {
+		t.Fatal(x86Mon.err)
+	}
+	return x86Mon.sys
+}
+
+// k15's own MON=1 (the variant -mon, which writes the machine's numbers over the end of port
+// 80's answer): no such system is built in, but what mkimage.py and made.py do with one is
+// done here too. Of the system make assembles: the same image and the same made as make's;
+// refused, in mkimage.py's words, with a site packed without the line; and verify says what
+// mkimage.py verify says of an image without the line, or with a shorter answer.
+func TestX86MonAgainstMake(t *testing.T) {
+	t.Parallel()
+	k15 := k15Checkout(t)
+	need(t, "make", "nasm")
+	dir := t.TempDir()
+	site, cert := filepath.Join(dir, "site"), filepath.Join(dir, "cert")
+	testSite(t, site)
+	if err := makeIdentity(cert, []string{"mon.test"}); err != nil {
+		t.Fatal(err)
+	}
+	opt := PackOptions{P80: "redirect", Cache: "600", Compress: true, Mon: true}
+	mk, gout := filepath.Join(dir, "mk"), filepath.Join(dir, "go")
+	cmd := exec.Command("make", "-s", "-C", k15, "B="+mk, "SITE="+site, "CERT="+cert, "NAME=mon.test", "SAN=", "IP=", "IP6=", "MON=1")
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "P80=redirect", "HSTS=", "CACHE=600", "HEADERS=", "COMPRESS=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make: %v\n%s", err, out)
+	}
+	system, err := os.ReadFile(filepath.Join(mk, "sys", "system.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := x86SysID(system)
+	if err != nil || !sid.Mon || X86Variant(sid.Flags) != "x86-dhcp-mon" {
+		t.Fatalf("make MON=1's system: %v, %s", err, X86Variant(sid.Flags))
+	}
+	if !bytes.Equal(system, x86MonSystem(t, k15)) {
+		t.Error("make MON=1 and make MON=1 system: not the same system")
+	}
+	b := &Build{Out: gout, Cert: cert, Site: site, Name: "mon.test", Pack: opt}
+	e := testEnv{t}
+	if err := b.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Gen(e, gout); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PackSite(e, gout); err != nil {
+		t.Fatal(err)
+	}
+	// (the build itself has no such system to take)
+	if err := b.ImageX86(e); err == nil || !strings.Contains(err.Error(), "MON") {
+		t.Errorf("an x86 image with MON, of a system built in: %v", err)
+	}
+	img, err := MkImageX86(system, gout, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(gout, "sys", "system.bin"), system)
+	write(t, filepath.Join(gout, "os.bin"), img)
+	if _, err := Made(gout, opt, opt.Headers); err != nil {
+		t.Fatal(err)
+	}
+	sameFiles(t, mk, gout, "os.bin", "sys/system.bin", "site.bin", "site.inc", "site.json", "page80.bin", "gen.inc", "regs.inc")
+	sameMade(t, k15, mk, gout)
+	if made, _ := os.ReadFile(filepath.Join(gout, "made")); !strings.Contains(string(made), "\nsystem: x86-dhcp-mon, ") ||
+		!strings.Contains(string(made), " -DMON ") || !strings.Contains(string(made), " HEADERS= MON=1\n") {
+		t.Errorf("made does not say MON:\n%s", made)
+	}
+
+	// a site packed without the line: no image, in the same words
+	plain := armGen(t, []string{"mon.test"}, site, PackOptions{P80: "redirect", Cache: "600", Compress: true})
+	_, gerr := MkImageX86(system, plain, "", "")
+	_, perr := pyMkImage(t, k15, system, plain, "", "")
+	if gerr == nil || gerr.Error() != perr || !strings.Contains(perr, "line of zeros") {
+		t.Errorf("a MON system and a site without the line:\n MkImageX86: %v\n     python: %s", gerr, perr)
+	}
+	// a plain system takes the site with the line (as mkimage.py does)
+	_, plainSys, _ := X86System(false, false)
+	pimg, gerr := MkImageX86(plainSys, gout, "", "")
+	pyimg, perr := pyMkImage(t, k15, plainSys, gout, "", "")
+	if gerr != nil || perr != "" || !bytes.Equal(pimg, pyimg) {
+		t.Errorf("a plain system and a site with the line: %v, %s", gerr, perr)
+	}
+
+	// verify: verifytest.py's two cases for such a system, and the image as it is
+	d := readX86Descriptor(img, len(system))
+	siteAt := len(system) + int(d.SiteOff)
+	cases := map[string][]byte{"good": img}
+	c := append([]byte(nil), img...)
+	c[siteAt+int(d.P80Off)+int(d.P80Len)-2] = '1'
+	cases["without the line of zeros"] = c
+	c = append([]byte(nil), img...)
+	binary.LittleEndian.PutUint32(c[len(system)+52:], uint32(len(monLine)-1)) // (P80_LEN: its place in the descriptor)
+	binary.LittleEndian.PutUint32(c[len(system)+56:], uint32(obMax/(len(monLine)-1)))
+	binary.LittleEndian.PutUint32(c[len(system)+60:], uint32(4096-(len(monLine)-1)))
+	cases["shorter than the line"] = c
+	for what, b := range cases {
+		_, _, err := VerifyImageX86(system, b)
+		msg := pyVerify(t, k15, system, b)
+		if (err == nil) != (msg == "") || err != nil && err.Error() != msg {
+			t.Errorf("%s:\n VerifyImageX86: %v\n         python: %s", what, err, msg)
+		}
+		if (what == "good") != (err == nil) || what != "good" && !strings.Contains(msg, "port 80's answer") {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }
 

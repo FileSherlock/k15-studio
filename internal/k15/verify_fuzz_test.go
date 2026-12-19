@@ -129,6 +129,14 @@ func TestVerifyFuzzAgainstPython(t *testing.T) {
 		}
 		targets = append(targets, target{name, sys, img, true})
 	}
+	// (k15's own MON=1: make systems makes no such system, so none is built in; make assembles one)
+	if sys := x86MonSystem(t, k15); sys != nil {
+		img, err := MkImageX86(sys, mon, "", "")
+		if err != nil {
+			t.Fatalf("x86-dhcp-mon: %v", err)
+		}
+		targets = append(targets, target{"x86-dhcp-mon", sys, img, true})
+	}
 
 	for ti, c := range targets {
 		t.Run(c.name, func(t *testing.T) {
@@ -412,11 +420,11 @@ func FuzzVerifyImage(f *testing.F) {
 		var mon bool
 		var etag int
 		if c.x86 {
-			_, xd, err := VerifyImageX86(c.sys, img)
+			sid, xd, err := VerifyImageX86(c.sys, img)
 			if err != nil {
 				return
 			}
-			d, etag = xd.Descriptor, x86ETagAt+x86ETagN
+			d, mon, etag = xd.Descriptor, sid.Mon, x86ETagAt+x86ETagN
 		} else {
 			sid, ad, err := VerifyImage(c.sys, img)
 			if err != nil {

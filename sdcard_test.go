@@ -19,7 +19,7 @@ func testFiles(big int) []sdFile {
 		return b
 	}
 	return []sdFile{
-		{"config.txt", []byte(piConfig)},
+		{"config.txt", []byte(piConfig(false))},
 		{"start4.elf", append([]byte("\x7fELF"), mk(2298908, 1)...)},
 		{"fixup4.dat", mk(5510, 2)},
 		{"bcm2711-rpi-4-b.dtb", append([]byte{0xd0, 0x0d, 0xfe, 0xed}, mk(56403, 3)...)},

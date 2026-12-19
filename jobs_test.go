@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -47,7 +48,7 @@ func TestJobsForReal(t *testing.T) {
 		{Target: "x86", Action: "build", Site: site, Name: "192.0.2.80", Fixed: true, IP: "192.0.2.80", Port80: "page", NoCompress: true, CertMode: "private"},
 		{Target: "arm", Action: "build", Site: site, Name: "arm.studio.test", IP6: "2001:db8::80", CertMode: "private"},
 		{Target: "rpi4", Site: site, Name: "pi.studio.test", CertMode: "private", Firmware: "folder", FirmwareDir: fw},
-		{Target: "rpi4", Site: site, Name: "mon.studio.test", Port80: "page", Mon: true, CertMode: "private", Firmware: "folder", FirmwareDir: fw},
+		{Target: "rpi4", Site: site, Name: "mon.studio.test", Port80: "page", Mon: true, Boost: true, CertMode: "private", Firmware: "folder", FirmwareDir: fw},
 		{Target: "x86", Action: "build", Site: site, Name: "own.studio.test", CertMode: "own", CertDir: ownCert(t, "own.studio.test")},
 		{Target: "arm", Action: "build", Site: site, Name: "own.studio.test", CertMode: "own", CertDir: ownCert(t, "own.studio.test")},
 	} {
@@ -73,6 +74,13 @@ func TestJobsForReal(t *testing.T) {
 				if !strings.Contains(strings.Join(v.Lines, "\n"), "the system rpi4-dhcp-mon (") || !strings.HasPrefix(string(p80), "HTTP/1.1 301 ") ||
 					!strings.HasSuffix(string(p80), "\r\n\r\nk15 "+strings.Repeat("0", 128)+"\n") {
 					t.Errorf("monitoring: port 80 says %q", p80)
+				}
+			}
+			if f.Target == "rpi4" { // (the card's config.txt: the clock stays up, and 1.8 GHz where asked for)
+				card, _ := os.ReadFile(filepath.Join(data, "builds", "rpi4-"+f.Name, "sdcard.img"))
+				want := "enable_uart=1\nforce_turbo=1\n" + map[bool]string{true: "arm_boost=1\n"}[f.Boost] + "\x00"
+				if !bytes.Contains(card, []byte(want)) || bytes.Contains(card, []byte("arm_boost")) != f.Boost {
+					t.Errorf("the card's config.txt is not %q", want)
 				}
 			}
 			files := 0

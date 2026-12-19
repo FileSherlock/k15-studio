@@ -175,7 +175,7 @@ the ARP table). The certificate is for that address, so it must not change; if y
 hands out addresses up to there, pick another.
 
 The SD card image is an MBR with one FAT32 partition: `config.txt` (`arm_64bit=1`,
-`kernel=kernel8.img`, `enable_uart=1`), the firmware (`start4.elf`, `fixup4.dat`,
+`kernel=kernel8.img`, `enable_uart=1`, `force_turbo=1`), the firmware (`start4.elf`, `fixup4.dat`,
 `bcm2711-rpi-4-b.dtb`) and `kernel8.img`. The firmware is downloaded from
 [raspberrypi/firmware](https://github.com/raspberrypi/firmware) at release 1.20260915
 (commit `6f0881cb`), and each file must have the size and git hash that release lists, or
@@ -184,6 +184,13 @@ byte for byte. k15 has run on a Pi 4 Model B (k15-arm 0e0651a: all four cores, t
 with its address from DHCP (an SD card made here) and with one built in; IPv6 has not been
 tried there yet. A card written by the page (a USB card reader, 7.8 GB) started a Pi 4, and
 the page found it at its fixed address, which served the site with the card's own CA.
+
+`force_turbo=1` keeps the Pi's clock at 1.5 GHz, the clock k15 is measured at (k15-arm's
+`docs/status.md`: 5,700 new TLS 1.3 connections a second): without it the firmware lowers
+the clock a minute after the start, to about a third. With Run the Pi at 1.8 GHz ticked
+(under More settings; off as it comes) `config.txt` says `arm_boost=1` too: about a tenth
+more, and about 8 degrees warmer under load. A card written with either line has not been
+tried in a Pi from here yet; k15-arm measured with them on a Pi 4 started over the network.
 
 ### How the page is protected
 It can reach private keys, so: it is served on `127.0.0.1` only, to requests that name that

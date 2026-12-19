@@ -2,6 +2,7 @@ package k15
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -140,6 +141,10 @@ func (b *Build) PackSite(e Env, dir string) error {
 // program (make systems), and behind it the descriptor, the key, the chain and the site
 // (mkimage); then made
 func (b *Build) ImageX86(e Env) error {
+	if b.Pack.Mon {
+		// (k15 has the variant, make MON=1, but make systems makes none: none is built in)
+		return errors.New("no x86 system that says what the machine is doing is built in (MON=1: a Raspberry Pi 4's)")
+	}
 	name, system, err := X86System(b.IP != "", b.IP6 != "")
 	if err != nil {
 		return err

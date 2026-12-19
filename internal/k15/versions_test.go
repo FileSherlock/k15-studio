@@ -13,12 +13,12 @@ import (
 // knownTools: k15's files, as they are at K15Commit, that this program does in Go (the tests
 // compare with a checkout's: what they say of one with other files is not of this port)
 var knownTools = map[string]string{
-	"Makefile":         "5772222500a0da877568ee258e728fbf1a3bf9a1ac52b2b77b215136b4a168cf",
+	"Makefile":         "d2c394341856ee51097a0d7b1d747fd2a2c55a0f752b600837c406fcea55f979",
 	"tools/gen.py":     "18fad586a98ab9d67236b555eb7abbd4149aa5b45ed9e552cdf6ae7733d001cf",
 	"tools/ec.py":      "cfa3d95e71abad00d43cfda00db82621ac40fff16db24484fd214f06327a1ffa",
-	"tools/pack.py":    "e7b36b7f22725d3cf6c7f48b5d488c4f6498fc05dbf346170606fd64ebd35501",
-	"tools/mkimage.py": "373e2efd5d1c8aec041ce8eaf1318b2db7abd36e3f61ae4be367fd389293d6d2",
-	"tools/made.py":    "73a1443d38c45ae57721d3da179c4011301038801a530b9e265287e5c439e6ea",
+	"tools/pack.py":    "cfdd26b045f639d4a65145f5bd20bd45c8527e1c1682eb7fb54742046fce94dc",
+	"tools/mkimage.py": "b0e6917b27de9fc6c4fb5bdd7e3060d50e6dbd8995321765bbf09b7400e4540a",
+	"tools/made.py":    "0080eae1110b1d4f3bebf1ce607650eed2e6e5f16f11c46e989acd385d3d265b",
 	"tools/mkdisk.py":  "a42d980cd138add4cf6c0b63a17243db778a62a9189aa37b63e493e776eb8572",
 	"k15":              "acd25eb4d50cdc261518dc7b27f07b6ac4e899c288436f958fb4ed6c5978a669",
 }

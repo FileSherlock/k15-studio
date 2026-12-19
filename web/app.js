@@ -92,7 +92,7 @@ const defaults = {
   host: "", provider: "hetzner", hcloudServer: "", hcloudKey: "", linodeId: "", linodeHelper: "", linodeK15: "", hcloudArm: "",
   rescue: "", boot: "", disk: "", email: "", staging: false, sshKey: "",
   certMode: "private", certDir: "", firmware: "download", firmwareDir: "",
-  port80: "redirect", hsts: "", cacheMode: "age", cache: "", headers: "", compress: true, mon: false,
+  port80: "redirect", hsts: "", cacheMode: "age", cache: "", headers: "", compress: true, mon: false, boost: false,
   actionFor: {},
 };
 
@@ -364,7 +364,7 @@ function pickLinode(chosen) {
 // showChanged: what under More settings is not as it comes, said while that is folded
 const moreNames = {
   sans: "more names", ip6: "IPv6", ip: "fixed address", sshKey: "SSH key", disk: "disk", email: "e-mail", staging: "test certificate",
-  firmware: "own firmware", port80: "port 80", hsts: "HSTS", cacheMode: "caching", cache: "caching", headers: "headers", compress: "no compression", mon: "monitoring",
+  firmware: "own firmware", port80: "port 80", hsts: "HSTS", cacheMode: "caching", cache: "caching", headers: "headers", compress: "no compression", mon: "monitoring", boost: "1.8 GHz",
 };
 function showChanged() {
   const v = readForm();
@@ -598,6 +598,7 @@ function formBody() {
     firmware: v.firmware,
     firmwareDir: v.firmwareDir.trim(),
     mon: target === "rpi4" && v.mon,
+    boost: target === "rpi4" && v.boost,
     card: target === "rpi4" && cardPicked() ? cardPicked().value : "",
     cardKey: target === "rpi4" && cardPicked() ? cardPicked().dataset.key : "",
   };

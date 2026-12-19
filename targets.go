@@ -61,7 +61,8 @@ type Form struct {
 	CardKey     string `json:"cardKey"`  // which card it was, as the list said (see Card.Key)
 	Firmware    string `json:"firmware"` // download, folder
 	FirmwareDir string `json:"firmwareDir"`
-	Mon         bool   `json:"mon"` // monitoring: the system that says on port 80 what the Pi is doing (port 80 then redirects)
+	Mon         bool   `json:"mon"`   // monitoring: the system that says on port 80 what the Pi is doing (port 80 then redirects)
+	Boost       bool   `json:"boost"` // 1.8 GHz: config.txt says arm_boost=1 too (as it comes: 1.5 GHz)
 
 	Check bool            `json:"check"` // only say what is wrong, if anything: start nothing
 	Kept  json.RawMessage `json:"form"`  // the form as the page keeps it: kept with a site that was published
@@ -588,7 +589,7 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 				return err
 			}
 			files := []sdFile{
-				{"config.txt", []byte(piConfig)},
+				{"config.txt", []byte(piConfig(f.Boost))},
 				{"start4.elf", fw["start4.elf"]},
 				{"fixup4.dat", fw["fixup4.dat"]},
 				{"bcm2711-rpi-4-b.dtb", fw["bcm2711-rpi-4-b.dtb"]},
@@ -596,7 +597,8 @@ func (st *Studio) plan(f *Form) (*Job, formErrors) {
 			}
 			size, err := writeSDCard(img, files)
 			if err == nil {
-				j.log(fmt.Sprintf("%s: %d MiB, a FAT32 partition with config.txt, the firmware and kernel8.img", img, size>>20))
+				j.log(fmt.Sprintf("%s: %d MiB, a FAT32 partition with config.txt (the Pi's clock: %s), the firmware and kernel8.img",
+					img, size>>20, map[bool]string{false: "1.5 GHz, force_turbo=1", true: "1.8 GHz, force_turbo=1 and arm_boost=1"}[f.Boost]))
 			}
 			return err
 		}})
@@ -651,7 +653,17 @@ func caHow(file, host string) []How {
 	return append(how, How{Text: "Without a browser:", Code: "curl --cacert " + file + " https://" + host + "/"})
 }
 
-const piConfig = "# k15 for the Raspberry Pi 4 (made by k15-studio)\narm_64bit=1\nkernel=kernel8.img\nenable_uart=1\n"
+// piConfig: the card's config.txt. force_turbo=1: the Pi's clock stays at 1.5 GHz, the clock
+// k15 is measured at (k15-arm's docs/status.md): without it the firmware lowers it a minute
+// after the start, to about a third, and nothing in k15 asks for it back. boost: arm_boost=1
+// too, 1.8 GHz, a tenth more and about 8 degrees warmer under load.
+func piConfig(boost bool) string {
+	s := "# k15 for the Raspberry Pi 4 (made by k15-studio)\narm_64bit=1\nkernel=kernel8.img\nenable_uart=1\nforce_turbo=1\n"
+	if boost {
+		s += "arm_boost=1\n"
+	}
+	return s
+}
 
 func orDefault(s, d string) string {
 	if s == "" {
