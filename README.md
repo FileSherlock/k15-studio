@@ -4,26 +4,32 @@ The easy way to use [k15](https://github.com/FileSherlock/k15): a folder of stat
 becomes a bootable HTTPS server, with no tools to install.
 
 ## Get it
-For Linux, download the program from the
-[Releases page](https://github.com/FileSherlock/k15-studio/releases): `k15-studio-linux-amd64`,
-or `k15-studio-linux-arm64`. `SHA256SUMS` beside them has their sums
-(`sha256sum -c SHA256SUMS --ignore-missing`). It is one file, with everything it needs in it.
+Download the program for your system from the
+[Releases page](https://github.com/FileSherlock/k15-studio/releases):
+
+- Linux: `k15-studio-linux-amd64` or `k15-studio-linux-arm64`
+- macOS: `k15-studio-darwin-arm64` (Apple Silicon) or `k15-studio-darwin-amd64` (Intel)
+- Windows: `k15-studio-windows-amd64.exe` or `k15-studio-windows-arm64.exe`
+
+`SHA256SUMS` beside them has their sums (`sha256sum -c SHA256SUMS --ignore-missing`, or
+`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS). It is one file, with everything it
+needs in it; publishing uses the system's `ssh`. Nothing is installed: to remove the program,
+delete the file (and `~/.local/share/k15-studio`, where it keeps its builds, certificates and
+settings).
+
+On Linux and macOS, make it executable and start it:
 
 ```bash
 chmod +x k15-studio-linux-amd64
 ./k15-studio-linux-amd64
 ```
 
-For macOS and Windows there is no release yet. On Windows the program has been tried and
-works (2026-12-19, built from `3890be7`); on macOS it has not been run yet. It builds
-for them, and nothing it does to make an image needs another program; publishing needs their
-`ssh`. To try it there, build it from the source (below). The programs are not signed yet, so
-the first start asks:
-
-- macOS (Gatekeeper) refuses it as from an unidentified developer. Run
-  `xattr -d com.apple.quarantine k15-studio-darwin-arm64` once, or allow it in System
-  Settings, Privacy & Security, "Open Anyway".
-- Windows (SmartScreen) says it protected your PC. Press "More info", then "Run anyway".
+On Windows, run `k15-studio-windows-amd64.exe` (or `arm64`). The Windows files are not signed
+yet, so the first start brings SmartScreen ("Windows protected your PC": press "More info",
+then "Run anyway"). The macOS files are signed with an Apple Developer ID (if Gatekeeper still
+asks on a download that is not notarized, run
+`xattr -d com.apple.quarantine k15-studio-darwin-arm64` once, or allow it in System Settings,
+Privacy & Security, "Open Anyway").
 
 Or build it from the source, with Go:
 

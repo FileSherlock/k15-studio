@@ -1,13 +1,16 @@
 # To do
 
 ## k15-studio
-- Windows: tried, all working (2026-12-19, `3890be7`). Left: SmartScreen's warning. Signing
-  for open source projects (SignPath Foundation: an OSI license, which is AGPL-3.0 now,
-  and what else they ask, to be read there), then release it with the Linux ones
-  (release.yml).
-- Try on a Mac (dist/, or the release workflow's artifact): the page, an image, and the
-  card written there (diskutil and authopen). Signing and notarizing it needs an Apple
-  Developer ID.
+- Windows: tried, all working (2026-12-19, `3890be7`), and released in `v0.1.1`. Left:
+  SmartScreen's and UAC's warnings. `release.yml`, `.github/signpath.xml` and `internal/winres`
+  (PE `VS_VERSION_INFO`: `ProductName`, `ProductVersion` and the rest) are ready for SignPath
+  Foundation, and 2FA is on: apply at `https://signpath.org/apply`, and once approved set
+  `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` and add the `Code signing policy` section
+  to `README.md` ([docs/signpath.md](signpath.md)).
+- Mac: `k15-studio-darwin-amd64` and `k15-studio-darwin-arm64` are signed with an Apple
+  Developer ID and released in `v0.1.1`. Left: notarize them (so Gatekeeper needs no
+  `xattr -d com.apple.quarantine` on a browser download), and try the page, an image and the
+  card writer (`diskutil` and `authopen`) on a Mac.
 - Keep debugging out of the page: serial output, overlays and debug builds are for developers.
 - Monitoring, optional and small: the page does it while it is open (Your sites), and a
   Pi made with Monitoring ticked says there how warm and how busy it is (k15-arm's `MON=1`,

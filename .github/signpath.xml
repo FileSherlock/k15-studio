@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for k15-studio: paste into the project's default
+  Artifact Configuration on SignPath.io (or set vars.SIGNPATH_ARTIFACT_CONFIGURATION
+  to its slug), and keep the two in step.
+
+  actions/upload-artifact zips the two Windows executables; SignPath checks the PE
+  VS_VERSION_INFO attributes that internal/winres built into each before signing it
+  with Authenticode.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="k15-studio" product-version="${version}" file-version="${version}"
+                 company-name="FileSherlock" copyright="Copyright (C) 2026 FileSherlock"
+                 original-filename="${file.name}">
+      <include path="k15-studio-windows-amd64.exe" />
+      <include path="k15-studio-windows-arm64.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

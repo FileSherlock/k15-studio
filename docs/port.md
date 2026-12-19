@@ -156,6 +156,9 @@ a site under another machine's `/etc/mime.types`.
   `VerifyImage` and `VerifyImageX86` say what `mkimage.py verify` says, word for word, and
   do not panic. 150 of each system in `go test`; `K15_FUZZ=100000` (and `K15_FUZZ_SEED=`)
   for more.
+- `TestLinkedPEVersionInfo` (`internal/winres`): links the `.syso` version resources into
+  Windows `amd64` and `arm64` executables and reads back their PE `.rsrc` `VS_VERSION_INFO`
+  attributes.
 
 The comparisons with Python are made where Python has zlib 1.3.1 and brotli 1.2.0, which
 is what the port does: with others (zlib-ng, say) Python's bytes differ, and they are
@@ -175,9 +178,13 @@ All 28 of its checks pass (about two and a half minutes).
 ## Releases
 A tag `v*` pushed to GitHub runs `.github/workflows/release.yml`: `go vet` and `go test`,
 then the program for Linux, macOS and Windows on x86-64 and ARM64 (`CGO_ENABLED=0`,
-`-trimpath`) and their `SHA256SUMS`, as the run's artifact, and the release with the two for
-Linux and their sums: those for macOS and Windows have not been run there yet, and are
-released once they have. Run by hand, it makes the artifact, and no release.
+`-trimpath`, with PE `VS_VERSION_INFO` from `internal/winres` in the Windows files, signed
+through SignPath once `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` are set) and their
+`SHA256SUMS`, as the run's artifact, and the release with the files for Linux and Windows and
+their sums ([docs/signpath.md](signpath.md)). The two `darwin` files from the artifact are
+signed on a Mac with an Apple Developer ID and uploaded to the release with `gh release upload`
+(with `SHA256SUMS` updated). Run by hand, the workflow makes the artifact (using SignPath's
+`test-signing` policy when set), and no release.
 
 ## Plan
 
@@ -204,8 +211,8 @@ in Go, byte-identical (no Python, make, openssl or curl), and the ready-made sys
 all three, built in: no checkout and no assembler is needed for any of them. k15
 (`423b84d`) and k15-arm (`a61c40f`) each build a system once (`make systems`) that reads
 the site, certificate and key behind it at start. The release workflow builds the one
-download for each system. Not yet: a run on macOS or Windows (it
-builds for them, and nothing it does to make an image needs a program; publishing needs
-their `ssh`). A checkout made by git for Windows has the same files (`.gitattributes`: LF,
-and the systems as they are). No Pi 5 (k15-arm has no target for it). Let's Encrypt for
-ARM64 servers and the Pi is not there either: k15-arm has no such step.
+download for each system, and Windows has been run; macOS is signed and released, and not
+yet tried end to end there. A checkout made by git for Windows has the same files
+(`.gitattributes`: LF, and the systems as they are). No Pi 5 (k15-arm has no target for
+it). Let's Encrypt for ARM64 servers and the Pi is not there either: k15-arm has no such
+step.

@@ -1,6 +1,10 @@
-# release: on a tag v*, test, build the program for each system, and make the GitHub release
-# with the files for Linux and their SHA256SUMS. All six files (macOS and Windows too) are the
-# run's artifact. Run by hand (Actions, "Run workflow"), it makes that artifact and no release.
+# release: on a tag v*, test, build the program for each system (with PE version metadata in
+# the Windows executables, signed through SignPath once SIGNPATH_API_TOKEN and
+# SIGNPATH_ORGANIZATION_ID are set), and make the GitHub release with the files for Linux and
+# Windows and their SHA256SUMS. All six files (macOS too, to be signed on a Mac with a
+# Developer ID and added with gh release upload) are the run's artifact. Run by hand (Actions,
+# "Run workflow"), it makes that artifact (using SignPath's test-signing policy when set) and
+# no release.
 name: release
 
 on:
@@ -10,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -23,14 +28,80 @@ jobs:
       # (the comparisons with k15's tools skip by themselves: no checkouts here)
       - run: go test ./...
       - name: build
+        id: build
         run: |
+          version=0.0.0
+          case "$GITHUB_REF" in
+            refs/tags/v*) version=${GITHUB_REF_NAME#v} ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          go run ./internal/winres "$version"
+          trap 'rm -f rsrc_windows_*.syso' EXIT
           mkdir dist
           for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             os=${t%/*} arch=${t#*/} ext=
             [ "$os" = windows ] && ext=.exe
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -o "dist/k15-studio-$os-$arch$ext" .
           done
-          cd dist && sha256sum k15-studio-* > SHA256SUMS && cat SHA256SUMS
+
+      - name: Windows signing policy
+        id: signing
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          WINDOWS_SIGNING: ${{ vars.WINDOWS_SIGNING }}
+        run: |
+          if [ "$WINDOWS_SIGNING" = off ]; then
+            echo "::warning::WINDOWS_SIGNING is off; Windows executables are unsigned"
+            exit 0
+          fi
+          if [ -z "$SIGNPATH_API_TOKEN" ] || [ -z "$SIGNPATH_ORGANIZATION_ID" ]; then
+            echo "::warning::SIGNPATH_API_TOKEN or SIGNPATH_ORGANIZATION_ID is not set; Windows executables are unsigned"
+            exit 0
+          fi
+          case "$GITHUB_REF" in
+            refs/tags/v*) echo "policy=release-signing" >> "$GITHUB_OUTPUT" ;;
+            *) echo "policy=test-signing" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: upload unsigned Windows executables
+        id: unsigned
+        if: steps.signing.outputs.policy != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: k15-studio-windows-unsigned
+          path: dist/k15-studio-windows-*.exe
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+      - name: sign Windows executables with SignPath
+        if: steps.signing.outputs.policy != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'k15-studio' }}
+          signing-policy-slug: ${{ steps.signing.outputs.policy }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+          parameters: |
+            version: "${{ steps.build.outputs.version }}"
+
+      - name: replace Windows executables with signed copies
+        if: steps.signing.outputs.policy != ''
+        run: |
+          for arch in amd64 arm64; do
+            test -s "signed/k15-studio-windows-$arch.exe"
+            cp "signed/k15-studio-windows-$arch.exe" "dist/k15-studio-windows-$arch.exe"
+          done
+
+      - name: checksums
+        run: cd dist && sha256sum k15-studio-* > SHA256SUMS && cat SHA256SUMS
+
       - uses: actions/upload-artifact@v4
         with:
           name: k15-studio
@@ -47,11 +118,11 @@ jobs:
         with:
           name: k15-studio
           path: dist
-      # (Linux alone for now: the programs for macOS and Windows have not been run there yet.
-      # They are in the run's artifact, to be tried; once they have, release dist/* again)
+      # (macOS is in the run's k15-studio artifact, unsigned: sign the two darwin files on a
+      # Mac with a Developer ID, then gh release upload <tag> ... SHA256SUMS --clobber)
       - run: |
           mkdir release
-          cp dist/k15-studio-linux-* release/
+          cp dist/k15-studio-linux-* dist/k15-studio-windows-*.exe release/
           (cd release && sha256sum k15-studio-* > SHA256SUMS && cat SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
         env:
