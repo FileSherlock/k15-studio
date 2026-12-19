@@ -14,10 +14,11 @@ chmod +x k15-studio-linux-amd64
 ./k15-studio-linux-amd64
 ```
 
-For macOS and Windows there is no release yet: the program has not been run there. It builds
+For macOS and Windows there is no release yet. On Windows the program has been tried and
+works (2026-12-19, built from `3890be7`); on macOS it has not been run yet. It builds
 for them, and nothing it does to make an image needs another program; publishing needs their
-`ssh`. To try it there, build it from the source (below). The programs will not be signed, so
-the first start will ask:
+`ssh`. To try it there, build it from the source (below). The programs are not signed yet, so
+the first start asks:
 
 - macOS (Gatekeeper) refuses it as from an unidentified developer. Run
   `xattr -d com.apple.quarantine k15-studio-darwin-arm64` once, or allow it in System
@@ -164,8 +165,8 @@ the Pi, connect it to your router with a cable and plug in its power: the page w
 the Pi, asking its address every few seconds, and says when it answers (k15 says
 `Server: k15`, also on port 80: a plain `HEAD /` tells it from anything else), with the
 link to the site. A Pi that gets its address by DHCP is looked for on all of this
-machine's network (its block of 256). Writing the card has run on Linux; on macOS and
-Windows it is built, and not yet tried there. Saving the image for Raspberry Pi Imager is
+machine's network (its block of 256). Writing the card has run on Linux; on Windows the
+program was tried and worked (2026-12-19); on macOS it is built, and not yet tried there. Saving the image for Raspberry Pi Imager is
 there on every system.
 
 When you pick the Pi, the page fills in an address of its own for it, fixed: one on this
@@ -209,3 +210,11 @@ does. What goes to a server over ssh is k15's own commands, with only checked na
 The program is a port of k15's and k15-arm's tools to Go, and makes the same images, byte
 for byte. What it ports, how that is tested, how it follows k15 (`release.sh`), and the plan:
 [docs/port.md](docs/port.md).
+
+## License
+k15-studio is free software under the GNU Affero General Public License, version 3
+([LICENSE](LICENSE)). Copyright (C) 2026 FileSherlock. It comes with no warranty.
+The program has in it, under their own licenses: [andybalholm/brotli](https://github.com/andybalholm/brotli) (MIT),
+[godbus/dbus](https://github.com/godbus/dbus) (BSD 2-Clause), Go's `golang.org/x/sys` (BSD 3-Clause), and a port
+of zlib's deflate (`internal/zlib9`; the zlib license). The Raspberry Pi firmware it puts on a card is
+downloaded from Raspberry Pi, under their license, and is not part of this repository.

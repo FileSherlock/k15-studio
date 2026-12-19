@@ -65,8 +65,8 @@ checkout's `make` and compare the image, `made` and what verify says). But k15's
 alone, and an x86 build with it is refused.
 
 ## Following k15: release.sh
-It follows k15 and k15-arm as they are at the commits `K15Commit` (`bae3ca7`) and
-`ArmCommit` (`20ce054`) name, on their main (`internal/k15/versions.go`): their systems, and
+It follows k15 and k15-arm as they are at the commits `K15Commit` (`423b84d`) and
+`ArmCommit` (`a61c40f`) name, on their main (`internal/k15/versions.go`): their systems, and
 their tools. `./release.sh` takes what the two are now: it makes their systems
 (`make systems`), copies them here, writes the commits into `versions.go` and this file, and
 runs the tests; it commits nothing. A test says when a checkout's systems differ from those
@@ -76,10 +76,10 @@ built in. The SHA-256 of each k15 tool file the port does in Go is in its tests
 
 ## What differs
 - `made` says on its "packed with:" line that k15-studio packed the site. The rest is
-  what k15's `make` writes at `bae3ca7`: its commit and assembler are those that made the
-  built-in system (k15 `bae3ca7`, NASM 3.01), its defines that system's, so
+  what k15's `make` writes at `423b84d`: its commit and assembler are those that made the
+  built-in system (k15 `423b84d`, NASM 3.01), its defines that system's, so
   `tools/repro.sh system MADE` in k15 makes the system again from them; the hashes are the
-  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `20ce054` (GNU as
+  same. An ARM image has its `made` too, as k15-arm's `make` writes it at `a61c40f` (GNU as
   2.46: `make systems` there makes the built-in systems again).
 - A built-in ARM system must say it is the plain variant of its name (no option of a test,
   no DEBUG, CRYPTO and TSO as its platform has them), as `mkimage.py shipped`
@@ -202,7 +202,7 @@ Done: the Go program, the local page with its one-time token, getting the image 
 machine (x86-64 and ARM64 servers, the Pi 4's SD card), all of k15's and k15-arm's tools
 in Go, byte-identical (no Python, make, openssl or curl), and the ready-made systems for
 all three, built in: no checkout and no assembler is needed for any of them. k15
-(`bae3ca7`) and k15-arm (`20ce054`) each build a system once (`make systems`) that reads
+(`423b84d`) and k15-arm (`a61c40f`) each build a system once (`make systems`) that reads
 the site, certificate and key behind it at start. The release workflow builds the one
 download for each system. Not yet: a run on macOS or Windows (it
 builds for them, and nothing it does to make an image needs a program; publishing needs

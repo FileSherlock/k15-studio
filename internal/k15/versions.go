@@ -8,16 +8,16 @@ package k15
 // mkimage.py, made.py and mkdisk.py and the k15 tool's publish; k15-arm's efidisk.py and
 // hz.sh) is done here in Go.
 const (
-	K15Commit = "bae3ca7" // 2026-12-19
-	ArmCommit = "20ce054" // 2026-12-19
+	K15Commit = "423b84d" // 2026-12-19
+	ArmCommit = "a61c40f" // 2026-12-19
 
 	// (what made says made the x86 systems: tools/repro.sh system MADE makes them again
 	// from the source at this commit, with this assembler)
-	K15Source        = "bae3ca7743ec7fdf634b5a088aa10d0ff24d5f46"
+	K15Source        = "423b84d6fbf9ff442432d7a7ef333b477948de1e"
 	SystemsAssembler = "NASM version 3.01"
 
 	// (what made says made the ARM systems: make systems at this commit, with this assembler,
 	// makes them again)
-	ArmSource    = "20ce05400daa1a7529725e53b039a88a3ba2c9c3"
+	ArmSource    = "a61c40f83c5c63806564f707317eed18ecf73aed"
 	ArmAssembler = "GNU assembler (GNU Binutils for Ubuntu) 2.46"
 )

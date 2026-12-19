@@ -1,9 +1,13 @@
 # To do
 
 ## k15-studio
-- Try on a Mac and on Windows (dist/, or the release workflow's artifact): the page, an
-  image, and the card written there (macOS: diskutil and authopen; Windows: the elevated
-  second start, UAC). Then release them with the Linux ones (release.yml).
+- Windows: tried, all working (2026-12-19, `3890be7`). Left: SmartScreen's warning. Signing
+  for open source projects (SignPath Foundation: an OSI license, which is AGPL-3.0 now,
+  and what else they ask, to be read there), then release it with the Linux ones
+  (release.yml).
+- Try on a Mac (dist/, or the release workflow's artifact): the page, an image, and the
+  card written there (diskutil and authopen). Signing and notarizing it needs an Apple
+  Developer ID.
 - Keep debugging out of the page: serial output, overlays and debug builds are for developers.
 - Monitoring, optional and small: the page does it while it is open (Your sites), and a
   Pi made with Monitoring ticked says there how warm and how busy it is (k15-arm's `MON=1`,
